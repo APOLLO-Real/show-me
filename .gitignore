@@ -1,0 +1,12 @@
+# made on each computer, never shared
+*.key
+settings.json
+known.log
+chats/
+venv/
+lib/
+__pycache__/
+# too large for the source; see packaging/README.md
+voices/
+*.msi
+*.deb
