@@ -22,7 +22,7 @@ CHAT = int(os.environ.get("SHOW_ME_CHAT_PID", "0"))
 IDLE = 180  # seconds after which the drawing layer and the voice leave memory
 
 import demo, examples, handover, learn, spots
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 known = learn.Memory(DATA)
 KEY = os.path.join(DATA, "photocraft.key")  # PhotoCraft only answers those who hold its key
 
@@ -220,26 +220,27 @@ def craft_call(app, tool, args):
 # What the person did by themselves. Blender's tab reports it (blender_addon.py); apps with a named
 # history are read here, before and after Claude's own changes, so that those are not counted.
 past = {}
+rest = {}  # when to ask an app again that told nothing
 def catch_up(app, theirs=True):
-    if app == "blender" or not CRAFT[app][0] or past.get(app) == "silent" or not listening(CRAFT[app][0]): return
+    if app == "blender" or not CRAFT[app][0] or time.time() < rest.get(app, 0) or not listening(CRAFT[app][0]): return
     try:
         w = screen.find(app); mark = os.path.join(RUN, app + ".seen.json")
         if app not in past: past[app] = "history" if any(t["name"] == "history" for t in crafts[app].rpc("tools/list", {})["tools"]) else "none"
         if not w: return
         if past[app] == "none":
             a = actions(app)
-            if a is None: past[app] = "silent"; return
+            if a is None: rest[app] = time.time() + 10; return  # no document is open yet, or a box is
             states = [{"id": f"{i}:{x}", "label": x} for i, x in enumerate(a)]
         else: h = json.loads(next(c["text"] for c in craft_call(app, "history", {}) if c["type"] == "text")); states = h["states"] if isinstance(h, dict) else h
         try:
             with open(mark) as f: m = json.load(f)
         except (OSError, ValueError): m = {}
-        ids = [str(q["id"]) for q in states]; old = set(m.get("ids", [])) if m.get("pid") == w[1] else set(ids)
+        ids = [str(q["id"]) for q in states]; doc = document(app); old = set(m.get("ids", [])) if m.get("pid") == w[1] and m.get("doc", doc) == doc else set(ids)  # another document has a history of its own
         if theirs:
             for i, q in zip(ids, states):
                 if i not in old: known.add(app, "did", q["label"].removeprefix("Apply "))
-        if m != {"pid": w[1], "ids": ids}:
-            with open(mark, "w") as f: json.dump({"pid": w[1], "ids": ids}, f)
+        if m != {"pid": w[1], "ids": ids, "doc": doc}:
+            with open(mark, "w") as f: json.dump({"pid": w[1], "ids": ids, "doc": doc}, f)
     except (Oops, OSError, ValueError, KeyError, TypeError, StopIteration): pass
 
 def remember(state, app=None, what=None):
@@ -378,7 +379,7 @@ def look(app, region=None, names=True):
     if names:
         p = places(app)
         if region: p = [q for q in p if q["box"][0] < region[0] + region[2] and q["box"][0] + q["box"][2] > region[0] and q["box"][1] < region[1] + region[3] and q["box"][1] + q["box"][3] > region[1]]
-        info["things"] = [[q["name"], q.get("kind", ""), [round(v) for v in q["box"]]] for q in p[:260]]
+        info["things"] = [[q["name"], q.get("kind", ""), [round(v) for v in q["box"]], *(["greyed out"] if q.get("off") else [])] for q in p[:260]]
     if not CHAT: catch_up(app); info["person"] = known.about(app)
     return [{"type": "image", "data": img, "mimeType": "image/png"}, {"type": "text", "text": json.dumps(info, ensure_ascii=False)}]
 
@@ -445,9 +446,13 @@ def document(app):
     w = screen.find(app); parts = [q.strip(" \t*•●") for q in re.split(r" [—–-] ", w[3])] if w else []
     return " - ".join(q for q in parts if q and q.lower().replace(" ", "") != app) 
 
+TUNE = re.compile(r"\b(adjust|drag|slid|rotat|turn it|resiz|scal|mov(e|ing)|position|arrang|nudg|tun(e|ing)|tweak|experiment|play|try|paint|brush|draw|eras|trac(e|ing)|shape it|until|by eye|you like|looks? (right|good)|as you)", re.I)  # things done by eye: only they know when it is good
+CLOSE = re.compile(r"\b(ok|okay|create|confirm|apply|enter|return|name it|call it|type)\b", re.I)
+def unsaved(app): w = screen.find(app); return bool(w and re.search(r"[*•●]", w[3]))
 class Turn:
     """What has to be known before they are asked, so that nothing they do at once is missed."""
     def __init__(self, app, s, clicky):
+        self.tune = bool(s.get("adjust")) or not clicky and not s.get("until") and not s.get("fields") and not s.get("seconds") and isinstance(s.get("your_turn"), str) and bool(TUNE.search(s["your_turn"]))
         self.app = app; self.clicky = clicky and not s.get("until"); self.b = None; self.why = ""; self.was = True; self.at = screen.need(app); self.next = 0
         self.files = saved_files(); self.eye = None; self.before = None; self.every = 1.5
         if s.get("your_turn") and not clicky and not s.get("until") and not s.get("fields"): self.eye = demo.Demo(app, blender, lambda t, a: craft_call(app, t, a), lambda: tool_list(app)); self.before = self.look()
@@ -479,6 +484,11 @@ def they_wrote():
         with open(SAID, encoding="utf8") as f: t = json.load(f)["text"]
         os.remove(SAID); return t
     except (OSError, ValueError, KeyError): return ""
+
+def menu_colour():
+    """The colour of Blender's menus. It tells nobody when one is open, so the card looks for this colour to keep off it."""
+    try: return json.loads(blender("import bpy, json; print(json.dumps([round(255 * v) for v in bpy.context.preferences.themes[0].user_interface.wcol_menu_back.inner[:3]]))"))
+    except (Oops, OSError, ValueError): return None
 
 def ground(app, b):
     """Blender does not tell where its buttons are. This is what must not have changed for a box read off a picture to hold still: the editor it is in."""
@@ -596,6 +606,7 @@ def show(app, steps, plan=None):
         watched.update(pid=pid, app=app, gone=False, next=0, check=0, missed=0)
         if CHAT: pause(0.1)  # they asked in the app: if they are elsewhere by now, wait for them
         else: screen.front(xid); time.sleep(0.45)
+        menu = menu_colour() if app == "blender" else None
         for s in steps:
             if s.get("watch"):
                 if not plan: raise Oops("watch needs plan: it ticks the plan's items.")
@@ -605,6 +616,7 @@ def show(app, steps, plan=None):
         last_ = lambda k, i: not any(k in (x.get("item") or []) for x in steps[i + 1:])  # an item with several steps is done with the last of them
         theirs = any(s.get("your_turn") for s in steps); seen_ = []; fresh = strayed = False
         if theirs and app != "blender": seen_ = cache["b"] = buttons(app); fresh = True
+        if plan: listed_plan[app] = plan["items"]
         for k, s in enumerate(steps):  # what each box is on, read while it still is as the agent saw it
             try: q = locate(app, s, dict(cache))[0] if s.get("box") or s.get("at") else None
             except Oops: q = None
@@ -614,7 +626,15 @@ def show(app, steps, plan=None):
             if ours and (s.get("your_turn") or s.get("watch")) and trial.on: note["demo"] = take_back(); pause(0.3)
             xid, pid, box, _ = screen.need(app); wait = s.get("your_turn") or ("try it yourself" if s.get("watch") else None); clicky = wait == "click" or wait is True
             if theirs and i and app != "blender" and not fresh: seen_ = cache["b"] = buttons(app); fresh = True
+            if i and spot.get(i) and not spot[i].there(seen_) and (box_ := next((d for d in spots.dialogs(seen_) if d not in spot[i].open), None)):  # a box they were asked to open lies over it: let them finish that
+                layer.send(op="step", xid=xid, pid=pid, menu=menu, avoid=chat_box(app, box) if CHAT else None, box=None, cursor=None, frame=box, caption=f"The box “{box_}” is still open. Close it with its own button when you are done with it.", count=f"{i + 1} of {len(steps)}", yours="Then it goes on here.", ask=True); report(item=s.get("item") or [], done=sorted(ticked), waiting=True); till = lived() + 180
+                while lived() < till and box_ in spots.dialogs(seen_):
+                    said = pause(0.5, lambda e: e.get("ev") == "done"); seen_ = cache["b"] = buttons(app)
+                    if said: break
+                fresh = True
             if i and spot.get(i) and not spot[i].there(seen_): early = f"Step {i + 1} was not shown: " + (f"it is in the box “{spot[i].dialog}”, which is closed" if spot[i].dialog is not None and not spot[i].frame(seen_) else f"“{spot[i].key[1]}” is not on screen any more"); break
+            no = cannot(app, s, spot.get(i), seen_)
+            if no: early = f"Step {i + 1} was not shown: {no}"; break
             if i and soil.get(i) and strayed and ground(app, s.get("box")) not in (None, soil[i]): early = f"Step {i + 1} was not shown: the editor its box is in looks different now"; break
             if i and spot.get(i) and spot[i].moved(seen_): s = {**{k: v for k, v in s.items() if k != "at"}, "box": spot[i].box}
             try: b, tip = locate(app, s, cache)
@@ -626,7 +646,7 @@ def show(app, steps, plan=None):
             if turn: turn.b = b
             feel = turn.feel if turn else (lambda e: False)
             report(item=s.get("item") or [], done=sorted(ticked), box=on(b), waiting=bool(wait)); near = chat_box(app, box) if CHAT else None  # the card keeps off the chat
-            layer.send(op="step", xid=xid, avoid=near, box=on(b), cursor=on(tip), frame=box, caption=s.get("caption") or s.get("say"), term=s.get("term"),
+            layer.send(op="step", xid=xid, pid=pid, menu=menu, judge=bool(turn and turn.tune), dialog=on(spot[i].frame(seen_)) if spot.get(i) else None, avoid=near, box=on(b), cursor=on(tip), frame=box, caption=s.get("caption") or s.get("say"), term=s.get("term"),
                        count=" · ".join(x for x in ("Demo" if ours and s.get("do") else "", f"{i + 1} of {len(steps)}" if len(steps) > 1 else "") if x) or None,
                        yours=("Your turn: click it." if clicky else f"Your turn: {wait}") if wait else None, ask=bool(wait))
             pause(2, lambda e: feel(e) or e.get("ev") == "arrived")
@@ -661,7 +681,7 @@ def show(app, steps, plan=None):
             if s.get("watch"):
                 def tell(next_, got, new, undone=(), first=False):
                     n = len(plan["items"]); report(item=[next_] if next_ else [], done=sorted(ticked), undone=sorted(undone), noted=new, box=on(b) if first else None, waiting=True)
-                    here = b if first else None; layer.send(op="step", xid=xid, avoid=near, box=on(here), cursor=on(tip) if first else None, frame=box, caption=(s.get("caption") or s.get("say")) if first else plan["items"][next_ - 1] if next_ else "That is all of it.", count=f"{len(ticked)} of {n} done", yours=f"Your turn: {wait or 'try it yourself'}" if next_ else None, ask=bool(next_))
+                    here = b if first else None; layer.send(op="step", xid=xid, pid=pid, menu=menu, avoid=near, box=on(here), cursor=on(tip) if first else None, frame=box, caption=(s.get("caption") or s.get("say")) if first else plan["items"][next_ - 1] if next_ else "That is all of it.", count=f"{len(ticked)} of {n} done", yours=f"Your turn: {wait or 'try it yourself'}" if next_ else None, ask=bool(next_))
                 if files[i]:
                     while time.time() < ends and not feel({}): pause(0.25, feel)
                 catch_up(app); note["person"] = their_try(app, s, plan, ticked, tell, turn); catch_up(app, False)
@@ -705,8 +725,30 @@ def keep_with(app, s, on):
 def did(note):
     """Only what is certain gets a tick. "did something" may be anything; the agent looks, and ticks it with tick."""
     return (note.get("person") or "").startswith(("clicked it", "did it", "did all", "saved "))
+listed_plan = {}
 def tick(app, items):
+    for k in items:
+        if 0 < k <= len(listed_plan.get(app, [])): known.add(app, "helped", listed_plan[app][k - 1])
     report(done=sorted(set(items)), over=True); return "ticked"
+
+refused = {}
+def cannot(app, s, spot, all_):
+    """Why this step would not work now: what it points at, or the menu command it names, is greyed out. Says so once; shown again, the step is let through."""
+    why = ""
+    if s.get("your_turn") and spot and spot.off(all_): why = f"“{spot.key[1]}” is greyed out now"
+    elif s.get("your_turn") and app != "blender" and "command_list" in (t := tool_list(app) if CRAFT[app][0] and listening(CRAFT[app][0]) else {}):
+        flat = lambda x: re.sub(r"\s*(?:>|›|→|▸)\s*", " > ", x.lower().replace("…", "").replace("...", "")); words = flat(" ".join(str(s.get(k) or "") for k in ("your_turn", "caption", "say")))
+        keys = {k.lower().replace(" ", "") for k in re.findall(r"\b(?:(?:Ctrl|Shift|Alt)\s*\+\s*)+[\w\[\]']+", str(s["your_turn"]), re.I)}  # "press Ctrl+T"
+        if " > " in words or keys:
+            try: c = json.loads("".join(x.get("text", "") for x in craft_call(app, "command_list", {"brief": True} if "brief" in json.dumps(t["command_list"].get("inputSchema", {})) else {})))
+            except (Oops, OSError, ValueError): c = []
+            hit = [(len(q), x) for x in (c if isinstance(c, list) else c.get("commands", [])) if x.get("menu") and (q := flat(" > ".join([*x["menu"], x["label"]]))) in words and re.search(re.escape(q) + r"(?![\w ]*\w >)(?!\w)", words)]
+            if keys and not hit: hit = [(0, x) for x in (c if isinstance(c, list) else c.get("commands", [])) if str(x.get("shortcut") or "").lower().replace("cmd", "ctrl") in keys and x.get("menu")]
+            if hit:
+                n, x = max(hit, key=lambda h: h[0])
+                if x.get("enabled") is False and not any(m == n and y.get("enabled") for m, y in hit): why = f"“{' > '.join([*x['menu'], x['label']])}” is greyed out now" + (f": {r}" if (r := x.get("disabledReason") or x.get("disabled_reason") or x.get("why")) else "")
+    if not why or refused.get(app) == why: refused.pop(app, None); return ""
+    refused[app] = why; return why + ". Put first what makes it possible (a selection, the right layer), or show the step again as it is if you can see that it works"
 
 INSPECT = ("doc_inspect", "inspect_document", "inspect_workbook", "inspect_session", "inspect_drawing")
 held = threading.local()  # one answer serves both questions while it is on, so that an action and what it changed belong together
@@ -813,17 +855,24 @@ def saved_files():
     except OSError: return {}
 
 def their_turn(app, s, turn, on, cache, ends, spot, first):
-    """Wait until they have done it. Returns (what happened, and a list of controls when one was read).
-    They may do something else: the box closes, another opens. Then it says so and waits no longer."""
-    given = s.get("seconds"); wait = min(300, given or 180); start = lived(); test, fields = s.get("until"), s.get("fields") or {}; clicky = turn.clicky
+    """Wait until they have done it. Returns what happened.
+    They may do something else: the box closes, another opens. Then it says so and waits no longer.
+    What is done by eye (turn.tune) ends when they press Done, or when they have left it alone for long."""
+    given = s.get("seconds"); wait = min(300, given or (300 if turn.tune else 180)); start = lived(); test, fields = s.get("until"), s.get("fields") or {}; clicky = turn.clicky
     if test and app != "blender": raise Oops("until works in Blender only; use fields, or your_turn with click, then look")
-    asked = looked = time.time(); bad = 0; before = last = turn.before; calm = 0
-    saves = re.search(r"\b(export|save|render)", " ".join(str(s.get(k) or "") for k in ("your_turn", "caption", "say")), re.I) and not test and not fields
-    reader = spots.Reader(lambda: buttons(app)) if app != "blender" else None; read0 = read = spot.reads(first) if spot else {}; settled = 0; gone = 0
+    words = " ".join(str(s.get(k) or "") for k in ("your_turn", "caption", "say")); bare = lambda t: set(re.findall(r"[^\W\d_]{3,}", t.lower())) - {"click", "the", "and", "press", "open", "menu"}
+    asked = looked = time.time(); bad = 0; before = last = turn.before; calm = 0; changed = shown = False; act = lived(); hand = None; dirty = unsaved(app)
+    saves = re.search(r"\b(export|save|saving|render)", words, re.I) and not test and not fields
+    reader = spots.Reader(lambda: buttons(app)) if app != "blender" else None; read0 = read = spot.reads(first) if spot else {}; settled = 0; gone = 0; inside = None; there = spots.dialogs(first) if first else None
     def out(t): cache.clear(); return t
     while lived() < start + wait:
         if turn.why or pause(0.5, turn.feel):
-            pause(0.3); return out("clicked it" if turn.why == "click" else "did it, they say (they pressed Done)" + (f"; the fields read {spots.told(read)}" if read else ""))
+            if turn.why == "click": pause(0.3); return out("clicked it")
+            pause(0.3); v = turn.look() if before is not None and not changed else None
+            if v is not None and v == before and not read != read0: return out("says it is done (they pressed Done). Nothing in the document has changed: right for choosing a tool, a layer or a view, wrong for anything else. Look")
+            return out("did it, they say (they pressed Done)" + (f"; the fields read {spots.told(read)}" if read else ""))
+        x, y, down = screen.pointer()
+        if hand != (x, y) or down: hand = (x, y); act = lived()
         keep_with(app, s, on)
         if test and time.time() - asked > 0.7:
             asked = time.time()
@@ -834,10 +883,18 @@ def their_turn(app, s, turn, on, cache, ends, spot, first):
             if ok: return out("did it")
         for f, v in saved_files().items() if saves else ():  # they exported: no need to sit out the time
             if turn.files.get(f) != v: pause(0.4); return out(f"saved {f}")
+        if saves and dirty and not unsaved(app): pause(0.4); return out("saved it: the title no longer says that there are unsaved changes")
+        dirty = dirty or saves and unsaved(app)
         now = reader and reader.poll()
         if now:
-            new = [d for d in spots.dialogs(now) if d not in spot.open] if spot else []
-            if spot and not spot.there(now) and not (new and gone):
+            new = [d for d in spots.dialogs(now) if d not in there] if there is not None else []
+            if inside and inside not in new:  # the box this step asked for is closed again
+                v = turn.look()
+                if before is not None and v is None: pause(0.6); v = turn.look()
+                if before is not None and v == before: return out(f"went another way: the box “{inside}” was closed and nothing in the document changed, so they may have pressed Cancel or Esc")
+                return out(f"did it: they finished the box “{inside}” and it is closed")
+            if inside: pass
+            elif spot and not spot.there(now) and not (new and gone):
                 gone += 1; reader.next = 0  # once more, to be sure
                 if gone > 1:
                     if fields and spots.filled(fields, read) and spot.dialog: return out(f"did it: the fields read {spots.told(read)}, and the box “{spot.dialog}” is closed now")
@@ -845,23 +902,26 @@ def their_turn(app, s, turn, on, cache, ends, spot, first):
             else:
                 gone = 0 if not new else gone
                 if new:
-                    word = lambda t: set(re.findall(r"[^\W\d_]{3,}", t.lower())) - {"click", "the", "and", "press", "open", "menu"}
-                    same = word(new[0]) & word(" ".join(str(s.get(k) or "") for k in ("target", "caption", "say", "your_turn")))
-                    return out(("did it another way" if same else "went another way") + f": the box “{new[0]}” is open now")
-                if spot:
+                    asked_for = bool(bare(new[0]) & bare(words))
+                    if asked_for and not clicky and CLOSE.search(words) and spot.dialog is None if spot else asked_for and not clicky and CLOSE.search(words): inside = new[0]  # "Layer > New > Layer, then OK": the box belongs to the step
+                    else: return out(("did it" if asked_for else "went another way") + f": the box “{new[0]}” is open now")
+                if spot and not inside:
                     m = spot.moved(now)
                     if m: p = on(m); w = screen.need(app)[2]; turn.b = m; layer.send(op="follow", box=p, cursor=[p[0] + p[2] - min(12, p[2] * 0.3), p[1] + p[3] * 0.72], size=w[2:])
                     r = spot.reads(now)
-                    if r != read: read = r; settled = time.time()
+                    if r != read: read = r; settled = time.time(); act = lived(); changed = changed or r != read0
                     if fields and spots.filled(fields, read): return out(f"did it: the fields read {spots.told(read)}")
-                    if not fields and not clicky and read != read0 and time.time() - settled > 5: return out(f"did something: the fields read {spots.told(read)}")
-        if turn.eye and time.time() - looked > turn.every:  # they changed something and have left it alone for a while: go on
+                    if not turn.tune and not fields and not clicky and read != read0 and time.time() - settled > 5: return out(f"did something: the fields read {spots.told(read)}")
+        if turn.eye and not inside and time.time() - looked > turn.every:  # they changed something and have left it alone for a while: go on
             v = turn.look(); looked = time.time()
             if before is None: before = last = v
-            elif v is not None and v != last: last = v; calm = looked
-            elif v is not None and v != before and looked - calm > 4: return out("did something; look to see what changed")
+            elif v is not None and v != last: last = v; calm = looked; act = lived(); changed = True
+            elif v is not None and v != before and looked - calm > 4 and not turn.tune: return out("did something; look to see what changed")
+        if turn.tune and changed:
+            if not shown and lived() - act > 2: shown = True; layer.send(op="ready")  # Done lights up; it stays theirs to press
+            if lived() - act > 45: return out("did something, and has left it alone for 45 seconds; look to see what changed")
         if given and not clicky and not test and not fields and time.time() > ends + given: return out("had the time; look to see what changed")
-    return out(f"has not done it yet, after {wait:g} seconds")
+    return out(f"did something, and may still be at it after {wait:g} seconds; look" if changed else f"has not done it yet, after {wait:g} seconds")
 
 def settings(**k):
     p = prefs(); have = sorted(f[:-5] for f in os.listdir(os.path.join(HERE, "voices")) if f.endswith(".onnx"))
@@ -889,8 +949,9 @@ STEP = {"type": "object", "properties": {
     "do": {"type": "object", "properties": {"code": {"type": "string"}, "tool": {"type": "string"}, "args": {"type": "object"}}, "description": "Make the change at this moment, as in run. In human mode it cannot open, import, save or export files or go to another document: those steps are theirs. In human mode this is a demo: it is taken back before the first your_turn step after it, and at the end."},
     "your_turn": {"description": "true or \"click\": wait until the person clicks inside the box. Any other text is what they should do, for example \"drag the slider to 0.8\"."},
     "watch": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "integer", "description": "The entry of plan, from 1."}, "action": {"type": "string", "description": "A pattern for the name the app gives the action in its undo list, case ignored: \"Minus Front\", \"Rectangle|Polygon|Pen\". Allow every sensible way of doing it, but name the action that finishes the item: drawing with a pen is done at \"Close Path\", not at \"Pen\", which every point gives. A changed setting is added in brackets: \"Object Properties (blend Difference)\". run tells the names your demo produced (history in the inspect tool, or the history tool)."}, "state": {"type": "string", "description": "Give it for every item that sets something (a colour, a blend mode, an opacity): a pattern for how their object then is, because it may be so already and then no action follows. By the inspect tool's words: \"fill #ffffff\", \"stroke None\", \"blend Difference\", \"modifier Bevel\"."}}, "required": ["item", "action"]}, "description": "They try the whole list alone, as the last step: every action of theirs is noted, and an item is ticked the moment its action happens, in any order; undoing takes the tick away. An item with several entries needs all of them. Leave out items that no action shows, such as selecting: they are ticked with the next one. Ends when all are done, or when they stop for `seconds` (75)."},
+    "adjust": {"type": "boolean", "description": "With your_turn, for anything judged by eye: dragging, rotating, a slider, painting, placing. The card stays until they press Done, however long they pause."},
     "until": {"type": "string", "description": "Blender only, with your_turn: a Python expression that turns true once they have done it."},
-    "fields": {"type": "object", "additionalProperties": {"type": "string"}, "description": "ArtCraft apps, with your_turn, for typing into or setting fields: what they should read when done, by the names look gives: {\"Width\": \"3000\", \"Height\": \"3000\"}. The step ends the moment they do. Several fields of one dialog go into one step."},
+    "fields": {"type": "object", "additionalProperties": {"type": "string"}, "description": "ArtCraft apps, with your_turn, for typing into or setting fields: what they should read when done, by the names look gives: {\"Width\": \"3000\", \"Height\": \"3000\"}. The step ends the moment they do, so not for values they should find by eye. Several fields of one dialog go into one step."},
     "seconds": {"type": "number", "description": "How long to wait on your_turn, 180 unless given. With other text than click, give it only for trying things out, where nothing tells that they are done: then the next step follows after that time. They have a Done button too."},
     "item": {"type": "array", "items": {"type": "integer"}, "description": "Which entries of plan this step covers, from 1. All that do carries out."},
     "hold": {"type": "number", "description": "Extra seconds to stay on this step."}}}
@@ -923,6 +984,8 @@ GUIDE = """Show a person how to do something inside the project they have open, 
 - When an idea behind a tool matters (what a shader is, how masks work) and they don't know it yet, explain it lightly the first time, in two to four plain sentences tied to their project, and as term on the first step. Go into full detail when they ask.
 - People press Enter or Esc too early, take another menu, or do three steps ahead. That is normal. show notices many of these, ends early and tells you; they can also press "I don't see this" or write to you while it waits. Look, then go on from what is there, keeping what they made if it can be put right (a canvas of the wrong size: its size command, not a new canvas).
 - In a dialog, Enter mostly presses its main button. Set its fields in one step with fields, tell them that Tab goes to the next one, and make the button its own step.
+- What they do by eye (drag, rotate, a slider, paint) gets adjust, so that the card stays until they press Done. Anything they must do goes on a card or into plan, not into a paragraph.
+- Keep work changeable: one shape layer for each shape, text as text, adjustment layers and masks, a smart object before filters.
 - Say why, in a sentence: why this effect, why in this order. That is what carries over to the next project.
 - You are told what this person already does without help. Believe it: no step, no highlight and no explanation for those things. Name them in half a line if the work needs them ("add your Bevel as usual") and spend the showing on what is new. Match by meaning, since the app's names for actions differ from yours; where they asked for more help, that counts more. If they were shown something before but never did it alone, say less than the first time and let them do it. If they ask about something they know, answer it.
 - In the apps' own chat the person picks human mode (you show, they do) or slop mode (you do it). There the mode comes before anything said here.

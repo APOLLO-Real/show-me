@@ -3,7 +3,7 @@
 People press Enter too early, press Esc, or take another way, and then the box that was pointed at is gone.
 The apps tell screen readers what is on screen; from that a Spot knows its control and the dialog it is in.
 Knows nothing about how the list is read."""
-import threading, time
+import re, threading, time
 
 BOXES = ("dialog", "alert", "file chooser")
 PLAIN = (*BOXES, "label", "panel", "heading", "page tab list", "list box", "scroll pane")
@@ -11,6 +11,8 @@ PLAIN = (*BOXES, "label", "panel", "heading", "page tab list", "list box", "scro
 def middle(b): return b[0] + b[2] / 2, b[1] + b[3] / 2
 def holds(b, x, y): return b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]
 def area(b): return b[2] * b[3]
+PAGE = re.compile(r"@\s*[\d.,]+\s?%")  # "Poster.psd @ 66.7% (Layer 1, RGB/8)*": a document's tab or canvas; its name changes with every zoom and layer
+def near(a, b): return all(abs(p - q) < 6 for p, q in zip(a[:2], b[:2])) and abs(a[3] - b[3]) < 6
 def dialogs(all_): return [q["name"] or "a box" for q in all_ if q["role"] in BOXES]
 
 def values(all_, within=None):
@@ -38,7 +40,7 @@ class Spot:
         x, y = middle(b); self.box = list(b); self.key = self.dialog = None; self.nth = self.many = 0; self.open = dialogs(all_)
         d = [q for q in all_ if q["role"] in BOXES and holds(q["box"], x, y)]
         if d: self.dialog = min(d, key=lambda q: area(q["box"]))["name"]
-        hit = [q for q in all_ if q["role"] not in PLAIN and q["name"] and holds(q["box"], x, y) and area(q["box"]) <= 4 * area(b) + 400]
+        hit = [q for q in all_ if q["role"] not in PLAIN and q["name"] and not PAGE.search(q["name"]) and holds(q["box"], x, y) and area(q["box"]) <= 4 * area(b) + 400]
         if hit:
             q = min(hit, key=lambda q: area(q["box"])); self.key = q["role"], q["name"]; same = self.same(all_); self.nth = next(i for i, p in enumerate(same) if p is q); self.many = len(same); self.at = list(q["box"])
 
@@ -49,7 +51,14 @@ class Spot:
         """False when it is certainly gone. An app that tells nothing gets the benefit of the doubt."""
         if not all_: return True
         if self.dialog is not None and not self.frame(all_): return False
-        return not self.key or bool(self.same(all_))
+        if not self.key or self.same(all_): return True
+        twin = next((q for q in all_ if q["role"] == self.key[0] and q["name"] and near(q["box"], self.at)), None)  # the same thing under a new name: they renamed the layer, say
+        if twin: self.key = twin["role"], twin["name"]; same = self.same(all_); self.nth = next(i for i, q in enumerate(same) if q is twin); self.many = len(same)
+        return bool(twin)
+
+    def off(self, all_):
+        """It is there, but greyed out."""
+        same = self.same(all_) if self.key else []; return len(same) == self.many and bool(same) and bool(same[self.nth].get("off"))
 
     def moved(self, all_):
         """Its box now, when it is somewhere else than it was; else None."""

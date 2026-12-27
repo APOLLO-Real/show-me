@@ -64,8 +64,8 @@ class View:
     def send(self):
         t = self.words()
         if self.talk.busy and not t.strip() and not self.talk.files: return self.talk.do("stop")
-        if t.strip() or self.talk.files: self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("ask", text=t)
-    def act(self, t): return "Ask" if not t.busy else "Send" if self.words().strip() or t.files else "Stop"
+        if t.strip() or self.talk.files or self.talk.next: self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("ask", text=t)
+    def act(self, t): return ("Next" if t.next and not self.words().strip() and not t.files else "Ask") if not t.busy else "Send" if self.words().strip() or t.files else "Stop"
     def label(self):
         """The button says Send as soon as there is something to send."""
         if not self.talk: return

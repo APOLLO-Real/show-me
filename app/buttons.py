@@ -5,6 +5,7 @@ import pyatspi
 pid, out = int(sys.argv[1]), []
 
 FIELDS = ("spin button", "entry", "text", "slider", "check box", "radio button", "toggle button", "combo box")
+PRESS = (*FIELDS, "push button", "menu item")
 def value(node, role):
     """What a field reads now, or None."""
     if role in ("check box", "radio button", "toggle button"):
@@ -24,6 +25,7 @@ def walk(node):
         if e.width > 0 and e.height > 0:
             role = node.getRoleName(); q = {"role": role, "name": node.name or "", "box": [e.x, e.y, e.width, e.height]}
             if role in FIELDS: q["value"] = value(node, role)
+            if role in PRESS and not (s := node.getState()).contains(pyatspi.STATE_ENABLED) and not s.contains(pyatspi.STATE_SENSITIVE): q["off"] = True
             out.append(q)
     except Exception:
         pass

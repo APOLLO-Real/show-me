@@ -54,13 +54,18 @@ def bitmap(w, h):
     hb = gdi.CreateDIBSection(dc, C.byref(b), 0, C.byref(bits), None, 0); gdi.SelectObject(dc, hb); return dc, hb, bits
 
 class Glass:
-    """A see-through window showing one Pillow picture. Clicks fall through it unless press is given."""
-    def __init__(self, name, press=None):
-        self.press = press; self.shown = False; self.size = None
-        self.h = window("show-me-" + name, self.proc, 0x80000000, 0x00080000 | 0x08000000 | 0x80 | (0 if press else 0x20))
+    """A see-through window showing one Pillow picture. Clicks fall through it unless press or drag is given."""
+    def __init__(self, name, press=None, drag=None):
+        self.press = press; self.drag = drag; self.down = False; self.shown = False; self.size = None
+        self.h = window("show-me-" + name, self.proc, 0x80000000, 0x00080000 | 0x08000000 | 0x80 | (0 if press or drag else 0x20))
     def proc(self, h, msg, w, l):
         if msg == 0x21: return 3  # clicking never takes the front from the app
         if msg == 0x0202 and self.press: self.press(); return 0
+        if self.drag and msg in (0x0200, 0x0201, 0x0202) and (self.down or msg == 0x0201):
+            p = W.POINT(); user.GetCursorPos(C.byref(p)); self.down = msg != 0x0202
+            if msg == 0x0201: user.SetCapture(self.h)
+            if msg == 0x0202: user.ReleaseCapture()
+            self.drag(p.x, p.y, {0x0201: "down", 0x0202: "up"}.get(msg, "move")); return 0
     def own(self, hwnd): user.SetWindowLongPtrW(self.h, -8, hwnd or 0)  # above that window, and behind whatever covers it
     def draw(self, im, x, y):
         w, h = im.size; dc, hb, bits = bitmap(w, h); r, g, b, a = im.split()

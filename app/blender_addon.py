@@ -6,7 +6,7 @@ import blf, bpy
 WHERE = json.loads("""@WHERE@""")  # filled in when this file is put into Blender: how to start the chat, and its private folder
 DOOR, BRIDGE = os.path.join(WHERE["run"], "chat.json"), os.path.join(WHERE["run"], "blender.json")
 TAB = "Show Me"
-S = {"rev": 0, "log": [], "partial": "", "on": [], "status": "", "busy": False, "signin": False, "voice": True, "mode": "human", "agent": "claude", "files": [], "hello": "What do you want to do? Say it in your own words."}
+S = {"rev": 0, "next": False, "log": [], "partial": "", "on": [], "status": "", "busy": False, "signin": False, "voice": True, "mode": "human", "agent": "claude", "files": [], "hello": "What do you want to do? Say it in your own words."}
 NAME = {"claude": "Claude", "codex": "Codex", "openclaw": "OpenClaw"}
 raised, tries = None, 0
 
@@ -109,7 +109,7 @@ def ask(wm, _):
     text = wm.show_me_question.strip()
     if text: wm["show_me_question"] = ""; tell("ask", text=text)
 
-TIPS = {"browse": "Pictures, videos or other files to go with your question", "paste": "Attach the picture or file you copied", "detach": "Remove this file", "ask": "Ask about the attached files"}
+TIPS = {"browse": "Pictures, videos or other files to go with your question", "paste": "Attach the picture or file you copied", "detach": "Remove this file", "ask": "Go on: ask about the attached files, or have the next step shown"}
 class SHOWME_OT_do(bpy.types.Operator):
     bl_idname = "show_me.do"; bl_label = "Show Me"; bl_options = {"INTERNAL"}
     op: bpy.props.StringProperty(); mode: bpy.props.StringProperty(); agent: bpy.props.StringProperty(); i: bpy.props.IntProperty(); entry: bpy.props.IntProperty()
@@ -165,6 +165,7 @@ class Tab:
             for i, name in enumerate(S["files"]):
                 r = col.box().row(); r.label(text=name, icon="FILE"); o = r.operator("show_me.do", text="", icon="X", emboss=False); o.op = "detach"; o.i = i
             if S["files"]: col.operator("show_me.do", text="Ask about this").op = "ask"
+            elif S["next"]: r = col.row(); r.scale_y = 1.3; r.operator("show_me.do", text="Next", icon="PLAY").op = "ask"
             r = col.row(); r.scale_y = 1.3; r.prop(wm, "show_me_question", text="", placeholder="Make me… Press Enter" if S["mode"] == "slop" else "How do I…? Press Enter to ask")
 
 SPACES = ("VIEW_3D", "NODE_EDITOR", "IMAGE_EDITOR", "SEQUENCE_EDITOR", "CLIP_EDITOR", "GRAPH_EDITOR")

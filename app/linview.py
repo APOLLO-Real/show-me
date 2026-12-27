@@ -83,7 +83,7 @@ class View(Gtk.Window):
 
     def do(self, op, **k): self.talk.do(op, **k)
     def something(self): return self.entry.get_buffer().get_char_count() > 0 or bool(self.talk.files)
-    def ready(self): self.go.set_label("Ask" if not self.talk.busy else "Send" if self.something() else "Stop"); self.mark.set_sensitive(not self.talk.busy); self.go.set_sensitive(self.talk.busy or self.something())
+    def ready(self): self.go.set_label(("Ask" if self.something() or not self.talk.next else "Next") if not self.talk.busy else "Send" if self.something() else "Stop"); self.mark.set_sensitive(not self.talk.busy); self.go.set_sensitive(self.talk.busy or self.something() or self.talk.next); self.go.set_tooltip_text("Done with this step, or want the next one? No need to type it." if self.go.get_label() == "Next" else None)
     def send(self):
         if self.talk.busy and not self.something(): return self.do("stop")
         b = self.entry.get_buffer(); t = b.get_text(*b.get_bounds(), False); b.set_text(""); self.do("ask", text=t)

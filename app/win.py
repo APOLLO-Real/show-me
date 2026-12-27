@@ -1,5 +1,5 @@
 """What show-me needs from the desktop, on Windows 10 and 11: windows, buttons, sound, where programs are."""
-import ctypes as C, ctypes.wintypes as W, glob, os, re, shutil, subprocess, sys, threading, winreg, winsound
+import ctypes as C, ctypes.wintypes as W, glob, os, re, shutil, subprocess, sys, threading, time, winreg, winsound
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOCAL = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -113,7 +113,7 @@ def buttons(hwnd, pid, box):
     try:
         comtypes.client.GetModule(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "UIAutomationCore.dll")); from comtypes.gen import UIAutomationClient as A
         a = comtypes.client.CreateObject(A.CUIAutomation, interface=A.IUIAutomation); ask = a.CreateCacheRequest()
-        for p in (30001, 30003, 30005, 30022, 30045, 30047, 30079, 30086): ask.AddProperty(p)  # where, what kind, name, out of sight; then what a field reads: words, number, chosen, ticked
+        for p in (30001, 30003, 30005, 30022, 30045, 30047, 30079, 30086, 30010): ask.AddProperty(p)  # where, what kind, name, out of sight; then what a field reads: words, number, chosen, ticked
         found = a.ElementFromHandle(hwnd).FindAllBuildCache(4, a.ControlViewCondition, ask); out = []
         for i in range(min(found.Length, 1500)):
             e = found.GetElement(i); r = e.CachedBoundingRectangle; role = ROLES.get(e.CachedControlType)
@@ -123,9 +123,32 @@ def buttons(hwnd, pid, box):
                     if role in ("check box", "radio button"): q["value"] = "on" if e.GetCachedPropertyValue(30086 if role == "check box" else 30079) else "off"
                     elif role in ("text", "spin button", "slider", "combo box"): q["value"] = str(e.GetCachedPropertyValue(30045) or (f"{e.GetCachedPropertyValue(30047):g}" if role in ("spin button", "slider") else ""))
                 except Exception: pass  # it has none
+                try:
+                    if role in ("push button", "menu item", "text", "spin button", "combo box", "check box", "radio button", "slider") and not e.GetCachedPropertyValue(30010): q["off"] = True
+                except Exception: pass
                 out.append(q)
         return out
     except Exception: return []  # names are a help, not a must: pointing by position still works
+    finally: comtypes.CoUninitialize()
+
+def menus(hwnd):
+    """The open menus and pick lists of a window, [x, y, w, h] on screen, again and again."""
+    import comtypes, comtypes.client
+    from place import columns
+    comtypes.CoInitialize()
+    try:
+        comtypes.client.GetModule(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "UIAutomationCore.dll")); from comtypes.gen import UIAutomationClient as A
+        a = comtypes.client.CreateObject(A.CUIAutomation, interface=A.IUIAutomation); ask = a.CreateCacheRequest(); ask.AddProperty(30001); ask.AddProperty(30003); root = a.ElementFromHandle(hwnd)
+        kind = lambda n: a.CreatePropertyCondition(30003, n)
+        def rects(e, scope, what=None): f = e.FindAllBuildCache(scope, what or a.ControlViewCondition, ask); return [(f.GetElement(i), [r.left, r.top, r.right, r.bottom]) for i in range(min(f.Length, 400)) for r in [f.GetElement(i).CachedBoundingRectangle]]
+        while user.IsWindow(hwnd):
+            t = time.time(); got = []
+            for e, r in rects(root, 4, kind(50009)) + rects(root, 2, kind(50008)):  # menus anywhere, lists directly under the window
+                row = [q for _, q in rects(e, 2) if q[2] > q[0]]
+                if e.CachedControlType == 50009 and len(row) > 1 and row[0][1] == row[1][1] and row[0][0] != row[1][0]: continue  # the menu bar: its entries stand side by side
+                got += [r] + [q for _, q in rects(e, 4)]
+            yield columns([r for r in got if r[2] > r[0] and r[3] > r[1]]); time.sleep(max(0.1, (time.time() - t) * 8))
+    except Exception: return  # then the card stays where it is, and can be dragged
     finally: comtypes.CoUninitialize()
 
 class Sound:

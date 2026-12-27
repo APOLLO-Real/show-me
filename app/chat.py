@@ -107,7 +107,7 @@ class EffectPanel(threading.Thread):
             if not lines: put(s["hello"])
             if s["status"]: lines += ["", ""]; lines.pop(); put(s["status"])
             items = [{"t": ("▸ " if i in s["on"] else "") + x, "v": i in plan.get("ticks", [])} for i, x in enumerate(plan["items"], 1)] if plan else []
-            self.call("script_ui", action="set", window=w, widget="in", value=json.dumps({"text": "\n".join(lines[-26:]), "title": plan["title"] if plan else "", "items": items, "busy": s["busy"], "voice": s["voice"], "mode": s["mode"], "agent": s["agent"], "files": s["files"], "signin": s["signin"], "ack": self.seen, "took": s["took"]}, ensure_ascii=False))
+            self.call("script_ui", action="set", window=w, widget="in", value=json.dumps({"text": "\n".join(lines[-26:]), "title": plan["title"] if plan else "", "items": items, "busy": s["busy"], "next": s["next"], "voice": s["voice"], "mode": s["mode"], "agent": s["agent"], "files": s["files"], "signin": s["signin"], "ack": self.seen, "took": s["took"]}, ensure_ascii=False))
 
 # ---------------------------------------------------------------- Blender and the shortcut ask here
 class Door(threading.Thread):

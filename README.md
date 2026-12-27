@@ -51,6 +51,11 @@ next one. Apps that do not tell what was done in them (PdfCraft) go one step at 
 **When it goes differently.** Pressed Enter too early, closed the box, or went another way? Show Me notices when what a step
 points at is gone, stops pointing, and the agent goes on from what you have now. On the card, *Done* says you did it and
 *I don't see this* says that the step does not fit your screen. You can also write while it waits: it reads that at once.
+The card keeps out of the way: it moves aside when a menu or list opens, stays off the picture while you judge it by eye,
+and you can drag it anywhere by its words. When you are dragging, turning or painting something, it stays until you press
+*Done*, which lights up once you have changed something. A command that is greyed out is not pointed at; you hear what is
+missing first. And you never have to type "done": when there is more to do, the button under the chat says *Next*.
+
 If you did something of your own in the middle of a demo, the demo stops and nothing of yours is undone.
 
 **Moving to another app.** When a job needs one, the agent leaves a short note of what you are making and what
