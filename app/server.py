@@ -16,12 +16,13 @@ for d in (DATA, RUN): os.makedirs(d, mode=0o700, exist_ok=True)
 PREFS = os.path.join(DATA, "settings.json")
 TMP = tempfile.mkdtemp(prefix="show-me-"); atexit.register(shutil.rmtree, TMP, True)
 NOW = os.environ.get("SHOW_ME_NOW")  # set by chat.py: where to say which step is on
+SAID = NOW and NOW.replace(".now.json", ".said.json")  # what they wrote in the chat while something was being shown
 TEST = bool(os.environ.get("SHOW_ME_TEST"))  # work unseen: never raise a window or draw on the screen
 CHAT = int(os.environ.get("SHOW_ME_CHAT_PID", "0"))
 IDLE = 180  # seconds after which the drawing layer and the voice leave memory
 
-import demo, examples, handover, learn
-VERSION = "1.5.0"
+import demo, examples, handover, learn, spots
+VERSION = "1.6.0"
 known = learn.Memory(DATA)
 KEY = os.path.join(DATA, "photocraft.key")  # PhotoCraft only answers those who hold its key
 
@@ -36,6 +37,17 @@ CRAFT = {
     "pdfcraft": (0, []),
 }
 APPS = ["blender", *CRAFT]
+
+def key(app, make=False):
+    """The app answers only those who hold this. Made here, kept on this computer, handed to the app when it is opened from here."""
+    f = os.path.join(DATA, app + ".key")
+    if make and not os.path.exists(f):
+        with os.fdopen(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as h: h.write(os.urandom(32).hex())
+    try:
+        with open(f) as h: return h.read().strip()
+    except OSError: return ""
+def keyed(app, make=False):
+    k = key(app, make); return {**os.environ, **({app.upper() + "_CONTROL_TOKEN": k} if k and app != "photocraft" else {})}
 BLENDER = int(os.environ.get("BLENDER_PORT", "9876"))
 
 class Oops(Exception):
@@ -44,6 +56,10 @@ class Oops(Exception):
 class Stopped(Exception):
     pass
 
+class Aside(Exception):
+    """What is being shown no longer fits: they said so, or the app was closed. words: what they wrote."""
+    def __init__(self, why, words=""): super().__init__(why); self.words = words
+
 def prefs():
     p = {"voice": "en_US-ryan-medium", "speed": 1.0, "speak": True, "mode": "human"}
     try: p.update(json.load(open(PREFS)))
@@ -51,8 +67,12 @@ def prefs():
     return p
 
 def human():
-    """In the chat's human mode Claude shows and the person does. The switch is theirs: no tool changes it."""
-    return bool(CHAT) and prefs()["mode"] != "slop"
+    """In the chat's human mode Claude shows and the person does. The switch is theirs: no tool changes it.
+    An answer keeps the mode its question was asked in, which the chat writes beside its other notes."""
+    if not CHAT: return False
+    try:
+        with open(NOW.replace(".now.json", ".mode")) as f: return f.read().strip() != "slop"
+    except (OSError, AttributeError): return prefs()["mode"] != "slop"
 
 def shared():
     """Where files that go from one app to another are put. PhotoCraft may be driven to read and write here and nowhere else."""
@@ -171,10 +191,14 @@ class Craft:
                 raise Oops(f"{self.app} was not opened by show-me, so it can be pointed at but not driven. Ask the person to save and close it, then use open_app.")
             if not self.p or self.p.poll() is not None:
                 self.p = subprocess.Popen([cli(self.app), "mcp", *[f.format(p=port) for f in flags]],
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf8", **desk.QUIET)
-                self.ask("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "show-me", "version": "1"}})
-                self.p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); self.p.stdin.flush()
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf8", env=keyed(self.app), **desk.QUIET)
+                try: self.hello()
+                except (Oops, OSError): self.p = None; raise Oops(f"{self.app} does not let itself be driven now: newer versions want \"Let AI agents use this window\" switched on in their settings, which is for the person to decide. look and show still work: point at things and let them do it.")
             return self.ask(method, params)
+
+    def hello(self):
+        self.ask("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "show-me", "version": "1"}})
+        self.p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); self.p.stdin.flush()
 
     def ask(self, method, params):
         self.n += 1; self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n"); self.p.stdin.flush()
@@ -318,30 +342,32 @@ def locate(app, step, cache):
     return b, tip
 
 # ---------------------------------------------------------------- tools
+def drives(app):
+    try: return bool(CRAFT[app][0] and listening(CRAFT[app][0]) and tool_list(app))
+    except (Oops, OSError, ValueError): return False
+
 def open_app(app, file=None):
     if screen.find(app):
-        ok = bridge() if app == "blender" else listening(CRAFT[app][0] or 1)
+        ok = bridge() if app == "blender" else drives(app)
         screen.front(screen.find(app)[0])
         return f"{app} is already open." + ("" if ok else " It can be pointed at, but not driven" + (": it was open before this was installed; restarting it helps." if app == "blender" else ": it was not opened by show-me."))
     port = CRAFT[app][0] if app != "blender" else BLENDER; path = desk.program(app)
     if not path: raise Oops(f"{app} was not found on this computer.")
     cmd = [path] if app == "blender" else [path, *(["--control", str(port)] if port else [])]
-    if app == "photocraft":
-        if not os.path.exists(KEY):
-            with os.fdopen(os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f: f.write(os.urandom(32).hex())
-        cmd += ["--control-token-file", KEY]
+    if app == "photocraft": key(app, True); cmd += ["--control-token-file", KEY]
     if app == "blender":  # the splash would cover what is pointed at; the person's own setting is put back
         cmd += ["--python-expr", "import bpy\nv = bpy.context.preferences.view; was = v.show_splash; d = bpy.context.preferences.is_dirty\nv.show_splash = False\n"
                 "def back():\n    v = bpy.context.preferences.view; v.show_splash = was; bpy.context.preferences.is_dirty = d\nbpy.app.timers.register(back, first_interval=4)"]
     if file:
         if not os.path.isfile(file): raise Oops(f"there is no file {file}")
         cmd.append(os.path.abspath(file))
-    env = {**os.environ, "PHOTOCRAFT_AUTOMATION_READ_ROOT": shared(), "PHOTOCRAFT_AUTOMATION_WRITE_ROOT": shared()} if app == "photocraft" else None
+    env = None if app == "blender" else keyed(app, True)
+    if app == "photocraft": env.update(PHOTOCRAFT_AUTOMATION_READ_ROOT=shared(), PHOTOCRAFT_AUTOMATION_WRITE_ROOT=shared())
     subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, **desk.APART)
     end = time.time() + 40
     while time.time() < end:
         time.sleep(0.4)
-        if screen.find(app) and (bridge() if app == "blender" else not port or listening(port)): time.sleep(0.8); return f"{app} is open and can be " + ("driven." if port else "pointed at, but not driven.")
+        if screen.find(app) and (bridge() if app == "blender" else not port or listening(port)): time.sleep(0.8); return f"{app} is open and can be " + ("driven." if app == "blender" or drives(app) else "pointed at, but not driven.")
     return f"{app} was started, " + ("but its control port does not answer, so it can only be pointed at." if screen.find(app) else "but no window appeared within 40 seconds.")
 
 def look(app, region=None, names=True):
@@ -375,7 +401,13 @@ def report(**k):
     with open(NOW + ".new", "w", encoding="utf8") as f: json.dump(k, f)
     os.replace(NOW + ".new", NOW)
 
-watched = {"pid": None, "next": 0, "gone": False}
+watched = {"pid": None, "app": "", "next": 0, "gone": False, "check": 0, "missed": 0}
+def closed():
+    """The app is not there any more. Asked twice, in case a window was only being replaced."""
+    if not watched["pid"] or time.time() < watched["check"]: return False
+    watched["check"] = time.time() + 0.6; watched["missed"] = watched["missed"] + 1 if screen.ended(watched["app"], watched["pid"]) else 0
+    return watched["missed"] > 1
+
 def away():
     """The person is in another window: hold the example until they are back."""
     if TEST or not watched["pid"] or time.time() < watched["next"]: return watched["gone"]
@@ -387,15 +419,73 @@ def pause(seconds, until=None):
     end = time.time() + seconds; last = time.time(); limit = last + 900
     while True:
         now = time.time()
-        if away(): end += now - last
+        if away() or now - last > 5: end += now - last; limit += now - last; off["s"] += now - last  # elsewhere, or the computer slept
         last = now
         if now >= end: return False
         if halt.is_set() or now > limit: raise Stopped
+        if closed(): raise Aside("The app was closed.")
+        if SAID and now > heard["next"]:
+            heard["next"] = now + 0.2; w = they_wrote()
+            if w: raise Aside("They wrote to you while this was on.", w)
         try: e = layer.q.get(timeout=0.04)
         except queue.Empty: e = {}
-        if e.get("ev") == "stop": raise Stopped
+        if e.get("ev") == "stop":
+            if e.get("why") == "closed": raise Aside("The app's window was closed.")
+            raise Stopped
+        if e.get("ev") == "lost": raise Aside("They pressed “I don't see this”: what this step points at is not what they have in front of them.")
         if e.get("ev") == "error": raise Oops(e["error"])
         if until and until(e): return True
+
+heard = {"next": 0}
+off = {"s": 0}
+def lived(): return time.time() - off["s"]  # a clock that stands still while they are away
+
+def document(app):
+    """The open document by its name in the window's title."""
+    w = screen.find(app); parts = [q.strip(" \t*•●") for q in re.split(r" [—–-] ", w[3])] if w else []
+    return " - ".join(q for q in parts if q and q.lower().replace(" ", "") != app) 
+
+class Turn:
+    """What has to be known before they are asked, so that nothing they do at once is missed."""
+    def __init__(self, app, s, clicky):
+        self.app = app; self.clicky = clicky and not s.get("until"); self.b = None; self.why = ""; self.was = True; self.at = screen.need(app); self.next = 0
+        self.files = saved_files(); self.eye = None; self.before = None; self.every = 1.5
+        if s.get("your_turn") and not clicky and not s.get("until") and not s.get("fields"): self.eye = demo.Demo(app, blender, lambda t, a: craft_call(app, t, a), lambda: tool_list(app)); self.before = self.look()
+        if s.get("watch"): self.done, self.things, self.doc = actions(app), things(app)[0], document(app)
+
+    def look(self):
+        """The document's content, or None while the app does not tell: a dialog is open, say."""
+        if not self.eye: return None
+        t = time.time()
+        try: v = self.eye.state()
+        except Exception: return None
+        took = time.time() - t; self.every = max(1.5, took * 12)
+        if took > 0.8: self.eye = None  # a very large project: do not slow it down
+        return v
+
+    def feel(self, e):
+        """For pause: True once they pressed Done, or clicked inside the box in that window."""
+        if e.get("ev") == "done": self.why = "done"
+        elif self.clicky and self.b and not self.why:
+            x, y, down = screen.pointer(); new = down and not self.was; self.was = down
+            if time.time() > self.next: self.next = time.time() + 0.25; self.at = screen.find(self.app) or self.at
+            ox, oy = self.at[2][:2]; p = self.b
+            if new and ox + p[0] - 8 <= x <= ox + p[0] + p[2] + 8 and oy + p[1] - 8 <= y <= oy + p[1] + p[3] + 8 and screen.over(x, y, layer.p and layer.p.pid) in (None, self.at[1]): self.why = "click"
+        return bool(self.why)
+
+def they_wrote():
+    """What they wrote in the chat since; once."""
+    try:
+        with open(SAID, encoding="utf8") as f: t = json.load(f)["text"]
+        os.remove(SAID); return t
+    except (OSError, ValueError, KeyError): return ""
+
+def ground(app, b):
+    """Blender does not tell where its buttons are. This is what must not have changed for a box read off a picture to hold still: the editor it is in."""
+    if app != "blender" or not b: return None
+    try: a = json.loads(blender(BL + "print(json.dumps([[top(a.x, a.y, a.width, a.height), a.ui_type, str(getattr(a.spaces.active, 'context', '')), win.workspace.name] for a in win.screen.areas]))"))
+    except (Oops, OSError, ValueError): return None
+    return next((q for q in a if spots.holds(q[0], *spots.middle(b))), None)
 
 def tool_list(app):
     if app not in listed: listed[app] = {t["name"]: t for t in crafts[app].rpc("tools/list", {})["tools"]}
@@ -485,15 +575,16 @@ def run(app, code=None, tool=None, args=None, replace=False, demo_=False):
         return [{"type": "text", "text": "\n".join(f"{t['name']}({', '.join(t['inputSchema'].get('properties', {}))}): {t['description'][:260]}" for t in r)}]
     catch_up(app); r = craft_call(app, tool, args); catch_up(app, False); return r
 
+GO_ON = "Look now: say in half a sentence what happened, without blame, and go on from how things are, using what they have made where that works, with a new show: the same plan, with done for the items that are finished."
 def show(app, steps, plan=None):
     if not busy.acquire(blocking=False): raise Oops("something is still being shown; call clear first")
     if human() and any(demo.other_document(d.get("code"), d.get("tool"), d.get("args")) for d in (x.get("do") or {} for x in steps)): busy.release(); raise Oops(ONE_PLACE)
-    keep_steps(app, plan); halt.clear(); player = None; done = []; ticked = set(); ours = human(); trial = demo.Demo(app, blender, lambda t, a: craft_call(app, t, a), lambda: tool_list(app))
+    keep_steps(app, plan); halt.clear(); player = None; done = []; ticked = set((plan or {}).get("done") or []); ours = human(); i = 0; spot = {}; soil = {}; early = ""; trial = demo.Demo(app, blender, lambda t, a: craft_call(app, t, a), lambda: tool_list(app), lambda: document(app) if app != "blender" else "")
     def take_back():
         if not trial.on: return ""
         catch_up(app)
         try: r = trial.back()
-        except (demo.Lost, Oops, StopIteration, KeyError, ValueError) as e: r = f"The demo could not be taken back ({e}). Tell them to press Ctrl+Z until it is gone."
+        except (demo.Lost, Oops, OSError, StopIteration, KeyError, ValueError) as e: r = f"The demo could not be taken back ({e}). Tell them to press Ctrl+Z until it is gone."
         catch_up(app, False); cache.clear(); return r
     cache = {}
     try:
@@ -502,7 +593,7 @@ def show(app, steps, plan=None):
         while not voice.q.empty(): voice.q.get_nowait()
         files = [speak_file(t, i) if t else None for i, t in enumerate(spoken)]; ready = {}
         while not layer.q.empty(): layer.q.get_nowait()
-        watched.update(pid=pid, gone=False, next=0)
+        watched.update(pid=pid, app=app, gone=False, next=0, check=0, missed=0)
         if CHAT: pause(0.1)  # they asked in the app: if they are elsewhere by now, wait for them
         else: screen.front(xid); time.sleep(0.45)
         for s in steps:
@@ -511,23 +602,40 @@ def show(app, steps, plan=None):
                 try: [(re.compile(w["action"]), re.compile(w.get("state") or "")) for w in s["watch"]]
                 except re.error as e: raise Oops(f"An action in watch is not a valid pattern: {e}")
                 if any(not 0 < w["item"] <= len(plan["items"]) for w in s["watch"]): raise Oops("watch names an item that is not in plan.")
+        last_ = lambda k, i: not any(k in (x.get("item") or []) for x in steps[i + 1:])  # an item with several steps is done with the last of them
+        theirs = any(s.get("your_turn") for s in steps); seen_ = []; fresh = strayed = False
+        if theirs and app != "blender": seen_ = cache["b"] = buttons(app); fresh = True
+        for k, s in enumerate(steps):  # what each box is on, read while it still is as the agent saw it
+            try: q = locate(app, s, dict(cache))[0] if s.get("box") or s.get("at") else None
+            except Oops: q = None
+            if q and theirs: spot[k] = spots.Spot(seen_, q) if seen_ else None; soil[k] = ground(app, q)
         for i, s in enumerate(steps):
             note = {"step": i + 1}
             if ours and (s.get("your_turn") or s.get("watch")) and trial.on: note["demo"] = take_back(); pause(0.3)
-            xid, pid, box, _ = screen.need(app); b, tip = locate(app, s, cache)
+            xid, pid, box, _ = screen.need(app); wait = s.get("your_turn") or ("try it yourself" if s.get("watch") else None); clicky = wait == "click" or wait is True
+            if theirs and i and app != "blender" and not fresh: seen_ = cache["b"] = buttons(app); fresh = True
+            if i and spot.get(i) and not spot[i].there(seen_): early = f"Step {i + 1} was not shown: " + (f"it is in the box “{spot[i].dialog}”, which is closed" if spot[i].dialog is not None and not spot[i].frame(seen_) else f"“{spot[i].key[1]}” is not on screen any more"); break
+            if i and soil.get(i) and strayed and ground(app, s.get("box")) not in (None, soil[i]): early = f"Step {i + 1} was not shown: the editor its box is in looks different now"; break
+            if i and spot.get(i) and spot[i].moved(seen_): s = {**{k: v for k, v in s.items() if k != "at"}, "box": spot[i].box}
+            try: b, tip = locate(app, s, cache)
+            except Oops as e:
+                if not i: raise
+                early = f"Step {i + 1} was not shown: {e}"; break
             on = (lambda v: [v[0] + box[0], v[1] + box[1], *v[2:]] if v else None)
-            wait = s.get("your_turn") or ("try it yourself" if s.get("watch") else None); clicky = wait == "click" or wait is True
+            turn = Turn(app, s, clicky) if wait else None
+            if turn: turn.b = b
+            feel = turn.feel if turn else (lambda e: False)
             report(item=s.get("item") or [], done=sorted(ticked), box=on(b), waiting=bool(wait)); near = chat_box(app, box) if CHAT else None  # the card keeps off the chat
             layer.send(op="step", xid=xid, avoid=near, box=on(b), cursor=on(tip), frame=box, caption=s.get("caption") or s.get("say"), term=s.get("term"),
                        count=" · ".join(x for x in ("Demo" if ours and s.get("do") else "", f"{i + 1} of {len(steps)}" if len(steps) > 1 else "") if x) or None,
-                       yours=("Your turn: click it." if clicky else f"Your turn: {wait}") if wait else None)
-            pause(2, lambda e: e.get("ev") == "arrived")
+                       yours=("Your turn: click it." if clicky else f"Your turn: {wait}") if wait else None, ask=bool(wait))
+            pause(2, lambda e: feel(e) or e.get("ev") == "arrived")
             if b: note["pointed_at"] = [round(v) for v in b]
             ends = time.time()
             if files[i]:
                 end = time.time() + 25
-                while files[i] not in ready and time.time() < end:
-                    try: r = voice.q.get(timeout=0.1)
+                while files[i] not in ready and time.time() < end and not feel({}):
+                    try: r = voice.q.get(timeout=0.04)
                     except queue.Empty:
                         if halt.is_set(): raise Stopped
                         if not voice.p or voice.p.poll() is not None: note["voice_problem"] = "the voice could not start"; break
@@ -544,31 +652,41 @@ def show(app, steps, plan=None):
                     d = s["do"]
                     if ours:
                         if handover.touches_files(d.get("code"), d.get("tool"), d.get("args")): raise Oops("A demo cannot open, import, save or export files, because that cannot be taken back. Point at the menu and let them do it with your_turn.")
-                        try: catch_up(app); trial.begin()
+                        try: catch_up(app); clean = trial.begin()
                         except (demo.Lost, StopIteration, KeyError, ValueError) as e: raise Oops(f"A demo is not possible here ({e}). Point at things and let the person do it.")
-                    r = run(app, d.get("code"), d.get("tool"), d.get("args"), demo_=True); cache.clear()
+                        if not clean: early = f"Step {i + 1} was not shown: they did something of their own between two parts of the demo, or went to another document"; break
+                    r = run(app, d.get("code"), d.get("tool"), d.get("args"), demo_=True); cache.clear(); fresh = False
                     if ours: trial.note()
                     note["did"] = " ".join(c.get("text", "[picture]") for c in r)[:400]
             if s.get("watch"):
                 def tell(next_, got, new, undone=(), first=False):
                     n = len(plan["items"]); report(item=[next_] if next_ else [], done=sorted(ticked), undone=sorted(undone), noted=new, box=on(b) if first else None, waiting=True)
-                    here = b if first else None; layer.send(op="step", xid=xid, avoid=near, box=on(here), cursor=on(tip) if first else None, frame=box, caption=(s.get("caption") or s.get("say")) if first else plan["items"][next_ - 1] if next_ else "That is all of it.", count=f"{len(ticked)} of {n} done", yours=f"Your turn: {wait or 'try it yourself'}" if next_ else None)
+                    here = b if first else None; layer.send(op="step", xid=xid, avoid=near, box=on(here), cursor=on(tip) if first else None, frame=box, caption=(s.get("caption") or s.get("say")) if first else plan["items"][next_ - 1] if next_ else "That is all of it.", count=f"{len(ticked)} of {n} done", yours=f"Your turn: {wait or 'try it yourself'}" if next_ else None, ask=bool(next_))
                 if files[i]:
-                    while time.time() < ends: pause(0.25)
-                catch_up(app); note["person"] = their_try(app, s, plan, ticked, tell); catch_up(app, False)
-            elif wait: catch_up(app); note["person"] = their_turn(app, pid, s, b, box, clicky, on, cache, ends); catch_up(app, False)
+                    while time.time() < ends and not feel({}): pause(0.25, feel)
+                catch_up(app); note["person"] = their_try(app, s, plan, ticked, tell, turn); catch_up(app, False)
+            elif wait:
+                catch_up(app); note["person"] = p = their_turn(app, s, turn, on, cache, ends, spots.Spot(seen_, b) if b and seen_ else None, seen_); catch_up(app, False); fresh = False; strayed = p != "clicked it"
             else:
                 while time.time() < ends + s.get("hold", 0): pause(0.25); keep_with(app, s, on)
-            if s.get("item") and not s.get("watch") and (s.get("do") and not ours or did(note)): ticked.update(s["item"])
+            if s.get("item") and not s.get("watch") and (s.get("do") and not ours or did(note)): ticked.update(k for k in s["item"] if last_(k, i))
             for w in dict.fromkeys(([s["term"]["name"]] if s.get("term") else []) + [plan["items"][k - 1] for k in s.get("item") or [] if plan and 0 < k <= len(plan["items"])]):
                 known.add(app, "shown", w); did(note) and known.add(app, "helped", w)
-            done.append(note)
+            done.append(note); p = note.get("person", "")
+            if s.get("your_turn") and i + 1 < len(steps) and (p.startswith(("has not done it", "could not be")) or p.startswith("went another way") and (s.get("fields") or p.endswith("is open now"))): early = "What comes after it was not shown, because this step is still open"; break
         img, _ = grab(app, marks=True); back = take_back()
         if back: done.append({"after": back})
+        if early: done.append({"ended_early": early + ". " + GO_ON})
         return [{"type": "text", "text": json.dumps(done, ensure_ascii=False)}, {"type": "image", "data": img, "mimeType": "image/png"},
                 {"type": "text", "text": "The picture shows where the last step pointed. If it is off, correct it before going on."}]
     except Stopped:
         return [{"type": "text", "text": json.dumps({"stopped_by_person": True, "done": done, "demo": take_back()})}]
+    except Aside as e:
+        r = {"ended_early": str(e), "at_step": i + 1, "of": len(steps), "done": done}
+        if e.words: r["they_wrote"] = e.words
+        if screen.find(app): r["demo"] = take_back(); r["now"] = ("Answer what they wrote first. " if e.words else "") + GO_ON
+        else: trial.on = False; r["now"] = f"{app} is not open. Say so in one sentence, and that what they had not saved went with it only if you know that. Go on when they have it open again; open_app opens it if they want."
+        return [{"type": "text", "text": json.dumps(r, ensure_ascii=False)}]
     finally:
         if player: player.stop()
         try: take_back()
@@ -584,7 +702,11 @@ def keep_with(app, s, on):
         except Oops: return
         layer.send(op="follow", box=on(b), cursor=on(tip))
 
-def did(note): return (note.get("person") or "").startswith(("clicked it", "did it", "did all", "did something", "saved "))
+def did(note):
+    """Only what is certain gets a tick. "did something" may be anything; the agent looks, and ticks it with tick."""
+    return (note.get("person") or "").startswith(("clicked it", "did it", "did all", "saved "))
+def tick(app, items):
+    report(done=sorted(set(items)), over=True); return "ticked"
 
 INSPECT = ("doc_inspect", "inspect_document", "inspect_workbook", "inspect_session", "inspect_drawing")
 held = threading.local()  # one answer serves both questions while it is on, so that an action and what it changed belong together
@@ -653,67 +775,93 @@ def marked(watch, new, state=()):
         if n not in got and w.get("state") and new and all(k in got for k in range(n)) and any(re.search(w["state"], t, re.I) for t in state): got.append(n)
     return {watch[n]["item"] for n in got} - {w["item"] for n, w in enumerate(watch) if n not in got}
 
-def their_try(app, s, plan, ticked, tell):
+def their_try(app, s, plan, ticked, tell, turn):
     """They do the whole list by themselves; every action is noted, and the items it carries out are ticked."""
-    watch = s["watch"]; before = actions(app); want = sorted({w["item"] for w in watch}); n_all = len(plan["items"])
+    watch = s["watch"]; before = turn.done; want = sorted({w["item"] for w in watch}); n_all = len(plan["items"])
     def follows(g):  # selecting and the like leaves no trace: it was done when the next traced item was; at the very end all of it was
         nxt = lambda i: next((k for k in want if k > i), None); return g | {i for i in range(1, n_all + 1) if i not in want and (nxt(i) in g if nxt(i) else len(g) == len(want))}
-    idle = s.get("seconds", 75); end = time.time() + 900
-    if before is None: raise Oops("This app does not tell what is done in it, so watch does not work here; use your_turn steps one at a time.")
-    got, new, last, every, tick0 = set(), [], time.time(), 0.6, set(ticked); had = old = things(app)[0]; extra = {}  # extra: what an action changed, where its name does not tell
+    idle = s.get("seconds", 75); end = lived() + 900; how = ""
+    if before is None: raise Oops("The app does not tell now what is done in it, so watch does not work here" + (" while a box is open in it; let them finish that first" if spots.dialogs(buttons(app)) else "") + ". Or use your_turn steps one at a time.")
+    got, new, last, every, tick0 = set(), [], lived(), 0.6, set(ticked); had = old = turn.things; extra = {}  # extra: what an action changed, where its name does not tell
     noted = lambda: [a + (f" ({extra[i]})" if i in extra else "") for i, a in enumerate(new)]
     tell(1, got, new, first=True)
-    while time.time() < end:
-        pause(every); t = time.time(); now, have = now_there(app); every = max(0.6, (time.time() - t) * 10)
-        if now is None: continue
+    while lived() < end:
+        if turn.why or pause(every, turn.feel): return f"pressed Done. Their actions, by the app's names: {', '.join(noted()) or 'none seen'}. Ticked: {sorted(got)}. Open: {[i for i in want if i not in got]}. Look at the result."
+        t = time.time(); now, have = now_there(app); every = max(0.6, (time.time() - t) * 10)
+        if now is None:  # a box is open, or no document is
+            if lived() - last > idle: how = "The app has told nothing about its document for a while: it may be closed, or a box is open in it. "; break
+            continue
+        doc = document(app) if app != "blender" else turn.doc
+        if doc != turn.doc:
+            if now[:len(before) + len(new)] != before + new: how = f"They are in another document now, “{doc}”; what is in it was not counted. "; break
+            turn.doc = doc  # the same one, saved under a new name
         n = since(before, now)
         if n != new or have != old:
-            if n != new: last = time.time(); extra = {i: x for i, x in extra.items() if i < len(n) and n[:i + 1] == new[:i + 1]}
+            if n != new: last = lived(); extra = {i: x for i, x in extra.items() if i < len(n) and n[:i + 1] == new[:i + 1]}
             diff = {k: v for i, e in have.items() if i in old for k, v in e.items() if old[i].get(k) != v and k not in ("rotation", "strokeWidth", "kind")}
             if n and len(n) >= len(new) and 0 < len(diff) < 4: extra[len(n) - 1] = says(diff)
-            new, old = n, have; mine = [e for i, e in have.items() if had.get(i) != e]; g = marked(watch, noted(), [says(e) for e in mine]); full = follows(g); undone = follows(got) - full; got = g; ticked.clear(); ticked.update((tick0 | full) - undone)
+            new, old = n, have; mine = [e if i not in had else {k: v for k, v in e.items() if had[i].get(k) != v} for i, e in have.items() if had.get(i) != e];  # of a thing that was there already, only what became different
+            g = marked(watch, noted(), [says(e) for e in mine]); full = follows(g); undone = follows(got) - full; got = g; ticked.clear(); ticked.update((tick0 | full) - undone)
             tell(next((i for i in range(1, n_all + 1) if i not in ticked), None), got, noted(), undone=undone)
-        if len(got) == len(want) and time.time() - last > 1.5: return f"did all of it. Their actions, by the app's names: {', '.join(noted())}. Look at the result: a tick means the action was done, not that its settings are right."
-        if time.time() - last > idle: break
-    return f"stopped for a while. Their actions: {', '.join(noted()) or 'none'}. Ticked: {sorted(got)}. Open: {[i for i in want if i not in got]}. Look, and help with the first open one."
+        if len(got) == len(want) and lived() - last > 1.5: return f"did all of it. Their actions, by the app's names: {', '.join(noted())}. Look at the result: a tick means the action was done, not that its settings are right."
+        if lived() - last > idle: break
+    return f"{how or 'stopped for a while. '}Their actions: {', '.join(noted()) or 'none'}. Ticked: {sorted(got)}. Open: {[i for i in want if i not in got]}. Look, and help with the first open one."
 
 def saved_files():
     "Finished files in the shared folder: name, size and time."
     try: return {e.path: (e.stat().st_size, e.stat().st_mtime) for e in os.scandir(shared()) if e.is_file() and e.stat().st_size and not e.name.startswith(".")}
     except OSError: return {}
 
-def their_turn(app, pid, s, b, box, clicky, on, cache, ends):
-    test, end, was = s.get("until"), time.time() + min(300, s.get("seconds", 90)), True
-    if test and app != "blender": raise Oops("until works in Blender only; use your_turn with click, then look")
-    asked = time.time(); state = {"was": True}; there = saved_files(); eye = None
-    if not clicky and not test: eye = demo.Demo(app, blender, lambda t, a: craft_call(app, t, a), lambda: tool_list(app))
-    before, last, calm, every = None, None, 0, 1.5
-    def now_():
-        nonlocal eye, every
-        t = time.time()
-        try: v = eye.state()
-        except Exception: eye = None; return None  # some apps cannot tell: then the time decides
-        took = time.time() - t; every = max(1.5, took * 12)
-        if took > 0.8: eye = None  # a very large project: do not slow it down
-        return v
-    if eye: before = last = now_(); looked = time.time()
-    def clicked(_):
-        x, y, down = screen.pointer(); new = down and not state["was"]; state["was"] = down
-        return new and b and on(b)[0] - 8 <= x <= on(b)[0] + b[2] + 8 and on(b)[1] - 8 <= y <= on(b)[1] + b[3] + 8
-    while time.time() < end:
-        if pause(0.5, clicked if clicky and not test else None): pause(0.3); cache.clear(); return "clicked it"
+def their_turn(app, s, turn, on, cache, ends, spot, first):
+    """Wait until they have done it. Returns (what happened, and a list of controls when one was read).
+    They may do something else: the box closes, another opens. Then it says so and waits no longer."""
+    given = s.get("seconds"); wait = min(300, given or 180); start = lived(); test, fields = s.get("until"), s.get("fields") or {}; clicky = turn.clicky
+    if test and app != "blender": raise Oops("until works in Blender only; use fields, or your_turn with click, then look")
+    asked = looked = time.time(); bad = 0; before = last = turn.before; calm = 0
+    saves = re.search(r"\b(export|save|render)", " ".join(str(s.get(k) or "") for k in ("your_turn", "caption", "say")), re.I) and not test and not fields
+    reader = spots.Reader(lambda: buttons(app)) if app != "blender" else None; read0 = read = spot.reads(first) if spot else {}; settled = 0; gone = 0
+    def out(t): cache.clear(); return t
+    while lived() < start + wait:
+        if turn.why or pause(0.5, turn.feel):
+            pause(0.3); return out("clicked it" if turn.why == "click" else "did it, they say (they pressed Done)" + (f"; the fields read {spots.told(read)}" if read else ""))
         keep_with(app, s, on)
         if test and time.time() - asked > 0.7:
             asked = time.time()
-            if blender(f"print('YES' if ({test}) else 'NO')").strip().endswith("YES"): cache.clear(); return "did it"
-        for f, v in saved_files().items():  # they exported: no need to sit out the time
-            if there.get(f) != v: pause(0.4); cache.clear(); return f"saved {f}"
-        if eye and before is not None and time.time() - looked > every:  # they changed something and have left it alone for a while: go on
-            v = now_(); looked = time.time()
-            if v != last: last = v; calm = looked
-            elif v is not None and v != before and looked - calm > 4: cache.clear(); return "did something; look to see what changed"
-        if not clicky and not test and time.time() > ends + s.get("seconds", 20): return "had the time; look to see what changed"
-    return "has not done it yet"
+            try: ok = blender(f"print('YES' if ({test}) else 'NO')").strip().endswith("YES"); bad = 0
+            except (Oops, OSError) as e:
+                ok = False; bad += 1
+                if bad > 3: return out(f"could not be followed any more ({e}). Something it looks at may be gone or renamed: look")
+            if ok: return out("did it")
+        for f, v in saved_files().items() if saves else ():  # they exported: no need to sit out the time
+            if turn.files.get(f) != v: pause(0.4); return out(f"saved {f}")
+        now = reader and reader.poll()
+        if now:
+            new = [d for d in spots.dialogs(now) if d not in spot.open] if spot else []
+            if spot and not spot.there(now) and not (new and gone):
+                gone += 1; reader.next = 0  # once more, to be sure
+                if gone > 1:
+                    if fields and spots.filled(fields, read) and spot.dialog: return out(f"did it: the fields read {spots.told(read)}, and the box “{spot.dialog}” is closed now")
+                    return out((f"went another way: the box “{spot.dialog}” this step was in is closed" if spot.dialog is not None else f"went another way: “{spot.key[1]}” is not on screen any more") + (f". Its fields last read {spots.told(read)}" if read else "") + ". They may have meant to, or pressed Enter or Esc too early")
+            else:
+                gone = 0 if not new else gone
+                if new:
+                    word = lambda t: set(re.findall(r"[^\W\d_]{3,}", t.lower())) - {"click", "the", "and", "press", "open", "menu"}
+                    same = word(new[0]) & word(" ".join(str(s.get(k) or "") for k in ("target", "caption", "say", "your_turn")))
+                    return out(("did it another way" if same else "went another way") + f": the box “{new[0]}” is open now")
+                if spot:
+                    m = spot.moved(now)
+                    if m: p = on(m); w = screen.need(app)[2]; turn.b = m; layer.send(op="follow", box=p, cursor=[p[0] + p[2] - min(12, p[2] * 0.3), p[1] + p[3] * 0.72], size=w[2:])
+                    r = spot.reads(now)
+                    if r != read: read = r; settled = time.time()
+                    if fields and spots.filled(fields, read): return out(f"did it: the fields read {spots.told(read)}")
+                    if not fields and not clicky and read != read0 and time.time() - settled > 5: return out(f"did something: the fields read {spots.told(read)}")
+        if turn.eye and time.time() - looked > turn.every:  # they changed something and have left it alone for a while: go on
+            v = turn.look(); looked = time.time()
+            if before is None: before = last = v
+            elif v is not None and v != last: last = v; calm = looked
+            elif v is not None and v != before and looked - calm > 4: return out("did something; look to see what changed")
+        if given and not clicky and not test and not fields and time.time() > ends + given: return out("had the time; look to see what changed")
+    return out(f"has not done it yet, after {wait:g} seconds")
 
 def settings(**k):
     p = prefs(); have = sorted(f[:-5] for f in os.listdir(os.path.join(HERE, "voices")) if f.endswith(".onnx"))
@@ -742,7 +890,8 @@ STEP = {"type": "object", "properties": {
     "your_turn": {"description": "true or \"click\": wait until the person clicks inside the box. Any other text is what they should do, for example \"drag the slider to 0.8\"."},
     "watch": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "integer", "description": "The entry of plan, from 1."}, "action": {"type": "string", "description": "A pattern for the name the app gives the action in its undo list, case ignored: \"Minus Front\", \"Rectangle|Polygon|Pen\". Allow every sensible way of doing it, but name the action that finishes the item: drawing with a pen is done at \"Close Path\", not at \"Pen\", which every point gives. A changed setting is added in brackets: \"Object Properties (blend Difference)\". run tells the names your demo produced (history in the inspect tool, or the history tool)."}, "state": {"type": "string", "description": "Give it for every item that sets something (a colour, a blend mode, an opacity): a pattern for how their object then is, because it may be so already and then no action follows. By the inspect tool's words: \"fill #ffffff\", \"stroke None\", \"blend Difference\", \"modifier Bevel\"."}}, "required": ["item", "action"]}, "description": "They try the whole list alone, as the last step: every action of theirs is noted, and an item is ticked the moment its action happens, in any order; undoing takes the tick away. An item with several entries needs all of them. Leave out items that no action shows, such as selecting: they are ticked with the next one. Ends when all are done, or when they stop for `seconds` (75)."},
     "until": {"type": "string", "description": "Blender only, with your_turn: a Python expression that turns true once they have done it."},
-    "seconds": {"type": "number", "description": "How long to wait on your_turn. Default 90 for a click, 20 for other text."},
+    "fields": {"type": "object", "additionalProperties": {"type": "string"}, "description": "ArtCraft apps, with your_turn, for typing into or setting fields: what they should read when done, by the names look gives: {\"Width\": \"3000\", \"Height\": \"3000\"}. The step ends the moment they do. Several fields of one dialog go into one step."},
+    "seconds": {"type": "number", "description": "How long to wait on your_turn, 180 unless given. With other text than click, give it only for trying things out, where nothing tells that they are done: then the next step follows after that time. They have a Done button too."},
     "item": {"type": "array", "items": {"type": "integer"}, "description": "Which entries of plan this step covers, from 1. All that do carries out."},
     "hold": {"type": "number", "description": "Extra seconds to stay on this step."}}}
 
@@ -750,12 +899,13 @@ TOOLS = [
     {"name": "open_app", "description": "Open Blender or an ArtCraft app so it can be both shown and driven, or bring it to the front if it is open.", "inputSchema": {"type": "object", "properties": {"app": APP, "file": {"type": "string", "description": "A project to open, full path."}}, "required": ["app"]}},
     {"name": "look", "description": "See the app's window as it is now, with the names and boxes of what can be pointed at. Sees only that window. Always look before show; use region to read small print and to measure a box exactly.", "inputSchema": {"type": "object", "properties": {"app": APP, "region": {**NUM4, "description": "Only this part, enlarged."}, "names": {"type": "boolean"}}, "required": ["app"]}},
     {"name": "show", "description": "Show the person how, in their own project: a second cursor moves to each thing, a box is drawn round it, a voice explains, and your_turn waits for them. Returns when finished, with a picture of where the last step pointed.", "inputSchema": {"type": "object", "properties": {"app": APP, "steps": {"type": "array", "items": STEP, "minItems": 1, "maxItems": 12},
-        "plan": {"type": "object", "properties": {"title": {"type": "string", "description": "What this makes, by its proper name."}, "items": {"type": "array", "items": {"type": "string"}, "maxItems": 10}}, "required": ["title", "items"], "description": "Everything the person has to do to get the result, in order, each a short instruction with menu path and values (\"Effect > Distort > Wave Warp\", \"Wave Type: Noise\"). The chat window beside the app keeps it as a tick list."}}, "required": ["app", "steps"]}},
+        "plan": {"type": "object", "properties": {"title": {"type": "string", "description": "What this makes, by its proper name."}, "items": {"type": "array", "items": {"type": "string"}, "maxItems": 10}, "done": {"type": "array", "items": {"type": "integer"}, "description": "Items that are finished already, from 1, when you go on after an interruption."}}, "required": ["title", "items"], "description": "Everything the person has to do to get the result, in order, each a short instruction with menu path and values (\"Effect > Distort > Wave Warp\", \"Wave Type: Noise\"). The chat window beside the app keeps it as a tick list."}}, "required": ["app", "steps"]}},
     {"name": "run", "description": "Work in the app without showing it. Blender: code (Python with bpy). ArtCraft: tool and args, passed to the app's own MCP server; leave tool out to list them.", "inputSchema": {"type": "object", "properties": {"app": APP, "code": {"type": "string"}, "tool": {"type": "string"}, "args": {"type": "object"}, "replace": {"type": "boolean", "description": "Write over a file that is there already. Only after they said yes to that."}}, "required": ["app"]}},
     {"name": "picture", "description": "See a picture they want to know about: without file, the one they copied (a picture, or a copied file); or a file on this computer. From a video, moments. Only when they speak of a picture, video or reference.", "inputSchema": {"type": "object", "properties": {"file": {"type": "string"}, "at": {"type": "array", "items": {"type": "number"}, "description": "Video: up to six times in seconds. Close together (0.04 apart) to see how something moves."}}}},
     {"name": "example", "description": "Get an example of a style, genre, technique or thing, for them to see and take apart. First find; look at the pictures; then use one, or draw a better one with svg. use and svg open it in the app beside their work and keep the file and its credit in Documents/Show Me/Examples.", "inputSchema": {"type": "object", "properties": {"app": APP,
         "find": {"type": "string", "description": "Two to four general search words for the free collections. Never anything about the person or their project."}, "what": {"type": "string", "enum": ["picture", "shape"], "description": "picture: photographs, posters, art. shape: simple vector shapes and symbols."},
         "use": {"type": "string", "description": "The name find gave, such as e3."}, "svg": {"type": "string", "description": "An original drawing, viewBox 0 0 1600 1000 or so. One <g id=\"plain name\"> for each trait or part. Gradients, paths and shapes; no outside files, no scripts. Continuous things are one path, not rows of pieces. Outline special lettering as paths; plain text only in common fonts."}, "title": {"type": "string"}}, "required": ["app"]}},
+    {"name": "tick", "description": "Tick items of the plan now in the panel, when you have looked and seen that they are done. show ticks by itself what it is certain of.", "inputSchema": {"type": "object", "properties": {"app": APP, "items": {"type": "array", "items": {"type": "integer"}, "description": "From 1: all that are done."}}, "required": ["app", "items"]}},
     {"name": "earlier", "description": "Steps shown before in this app. Without title, the titles.", "inputSchema": {"type": "object", "properties": {"app": APP, "title": {"type": "string"}}, "required": ["app"]}},
     {"name": "switch_app", "description": "Carry the work over to another app: leaves a note for the chat there, which goes on by itself once the person has that window in front. Call it with the app you are in to call that off.", "inputSchema": {"type": "object", "properties": {"app": APP,
         "making": {"type": "string", "description": "What they are making and how it should look, in their terms, with every choice made so far."}, "done": {"type": "string", "description": "What is finished."},
@@ -771,13 +921,15 @@ GUIDE = """Show a person how to do something inside the project they have open, 
 - look first, every time. Point at real things in their project. Read a box off an enlarged region before pointing at a Blender button, and check the picture show returns.
 - Usual shape: name it, show where it lives, let them do it with your_turn, say what each control changes and which values look like what. Use do for tedious set-up or when they ask you to do it. Never undo or replace their work to make room for an example; work on a copy or a new layer and say so.
 - When an idea behind a tool matters (what a shader is, how masks work) and they don't know it yet, explain it lightly the first time, in two to four plain sentences tied to their project, and as term on the first step. Go into full detail when they ask.
+- People press Enter or Esc too early, take another menu, or do three steps ahead. That is normal. show notices many of these, ends early and tells you; they can also press "I don't see this" or write to you while it waits. Look, then go on from what is there, keeping what they made if it can be put right (a canvas of the wrong size: its size command, not a new canvas).
+- In a dialog, Enter mostly presses its main button. Set its fields in one step with fields, tell them that Tab goes to the next one, and make the button its own step.
 - Say why, in a sentence: why this effect, why in this order. That is what carries over to the next project.
 - You are told what this person already does without help. Believe it: no step, no highlight and no explanation for those things. Name them in half a line if the work needs them ("add your Bevel as usual") and spend the showing on what is new. Match by meaning, since the app's names for actions differ from yours; where they asked for more help, that counts more. If they were shown something before but never did it alone, say less than the first time and let them do it. If they ask about something they know, answer it.
 - In the apps' own chat the person picks human mode (you show, they do) or slop mode (you do it). There the mode comes before anything said here.
 - Short steps, two to six per call, then let them try. They can press Stop on the card.
 - Check commands and effect names in the app (run) instead of trusting memory, especially in the ArtCraft apps, whose names may differ from Adobe's."""
 
-DO = {"open_app": open_app, "switch_app": switch_app, "picture": picture, "settings": settings, "remember": remember} if os.environ.get("SHOW_ME_APP") == handover.START else {**({"switch_app": switch_app} if CHAT else {}), "open_app": open_app, "picture": picture, "example": example, "earlier": earlier, "look": look, "show": show, "run": run, "settings": settings, "remember": remember, "clear": clear}
+DO = {"open_app": open_app, "switch_app": switch_app, "picture": picture, "settings": settings, "remember": remember} if os.environ.get("SHOW_ME_APP") == handover.START else {**({"switch_app": switch_app} if CHAT else {}), "open_app": open_app, "picture": picture, "example": example, "tick": tick, "tick": tick, "earlier": earlier, "look": look, "show": show, "run": run, "settings": settings, "remember": remember, "clear": clear}
 out = threading.Lock(); calls = {}
 
 def reply(i, **k):

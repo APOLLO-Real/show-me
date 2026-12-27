@@ -37,6 +37,7 @@ def text(c, s, x, y, size, width=None, bold=False, color=PAPER, paint=True):
         c.set_source_rgb(*color); c.move_to(x, y); PangoCairo.show_layout(c, lay)
     return lay.get_pixel_size()
 
+ANSWERS = (("done", "Done", 16, 70), ("lost", "I don't see this", 94, 130))  # what they can press on their turn: event, words, place, width
 class Layer(Gtk.Window):
     def __init__(self):
         super().__init__(type=Gtk.WindowType.TOPLEVEL, decorated=False, resizable=True, title="show-me", focus_on_map=False)
@@ -67,7 +68,8 @@ class Layer(Gtk.Window):
         """Become a part of that window, as its dialogs are."""
         if self.host != xid:
             self.hide(); self.realize(); self.host = xid; self.win = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), xid)
-            if not self.win: self.host = None; return say(ev="stop")
+            if not self.win: self.host = None; return say(ev="stop", why="closed")
+            self.win.set_events(self.win.get_events() | Gdk.EventMask.STRUCTURE_MASK)  # to hear when it is closed
             self.get_window().set_transient_for(self.win)
         self.stay(f)
         if not self.get_visible(): self.show_all(); self.get_window().set_transient_for(self.win); self.at = None; self.stay(f)
@@ -80,21 +82,23 @@ class Layer(Gtk.Window):
     def stick(self):
         """The window was moved: go along."""
         if not self.s: self.watch = None; return False
-        if self.win.is_destroyed(): self.s = None; self.watch = None; self.hide(); say(ev="stop"); return False
+        if self.win.is_destroyed(): self.s = None; self.watch = None; self.hide(); say(ev="stop", why="closed"); return False
         _, x, y = self.win.get_origin(); self.stay([x, y, self.win.get_width(), self.win.get_height()]); return True
 
-    def follow(self, box, aim):
+    def follow(self, box, aim, size=None):
         """The thing pointed at moved (the view was scrolled): stay on it."""
         if self.s and not self.path:
             self.s["box"], self.s["cursor"] = box, aim; self.cur = tuple(aim)
+            if size: self.s["frame"] = [*self.s["frame"][:2], *size]
             if self.card: self.card = self.place(box, self.s["frame"])
             self.shape(); self.run()
 
     def shape(self):
         self.stop = None; r = cairo.Region()
         if self.card:
-            x, y, w, h = self.card; x -= self.over[0]; y -= self.over[1]; self.stop = (x + w - 58, y + 8, 50, 22)
-            r = cairo.Region(cairo.RectangleInt(*[int(v) for v in self.stop]))
+            x, y, w, h = self.card; x -= self.over[0]; y -= self.over[1]; self.stop = [("stop", (x + w - 58, y + 8, 50, 22))]
+            if self.s.get("ask"): self.stop += [(ev, (x + px, y + h - 42, pw, 28)) for ev, _, px, pw in ANSWERS]
+            r = cairo.Region([cairo.RectangleInt(*[int(v) for v in q]) for _, q in self.stop])
         self.realize(); self.input_shape_combine_region(r)
 
     def card_size(self):
@@ -181,7 +185,7 @@ class Layer(Gtk.Window):
             yy = y + top
             for i, (t, size, bold, col, after) in enumerate(blocks):
                 _, h = text(c, t, x + pad, yy, size, CARD - 2 * pad - (50 if i == 0 else 0), bold, col, show); yy += h + after
-            return yy - y + pad - 4
+            return yy - y + pad - 4 + (38 if s.get("ask") else 0)
         h = lay(False)
         if paint:
             rounded(c, x, y, CARD, h, 12); c.set_source_rgba(*INK, 0.95); c.fill_preserve()
@@ -189,10 +193,12 @@ class Layer(Gtk.Window):
             bx, by, bw, bh = x + CARD - 58, y + 8, 50, 22
             rounded(c, bx, by, bw, bh, 6); c.set_source_rgba(1, 1, 1, 0.12); c.fill()
             tw, th = text(c, "Stop", 0, 0, 12, paint=False); text(c, "Stop", bx + (bw - tw) / 2, by + (bh - th) / 2, 12)
+            for _, t, px, pw in ANSWERS if s.get("ask") else ():
+                rounded(c, x + px, y + h - 42, pw, 28, 7); c.set_source_rgba(1, 1, 1, 0.12); c.fill(); tw, th = text(c, t, 0, 0, 13, paint=False); text(c, t, x + px + (pw - tw) / 2, y + h - 42 + (28 - th) / 2, 13)
         return h
 
-    def on_press(self, *_):
-        say(ev="stop"); return True
+    def on_press(self, _, e):
+        say(ev=next((ev for ev, (x, y, w, h) in self.stop or [] if x <= e.x <= x + w and y <= e.y <= y + h), "stop")); return True
 
     def grab(self, a):
         """A picture of one window only, even when others cover it."""
@@ -215,7 +221,7 @@ layer = Layer()
 def order(a):
     op = a["op"]
     if op == "step": layer.step(a)
-    elif op == "follow": layer.follow(a["box"], a["cursor"])
+    elif op == "follow": layer.follow(a["box"], a["cursor"], a.get("size"))
     elif op == "click": layer.click_t = time.monotonic(); layer.run()
     elif op == "clear": layer.s = layer.card = layer.path = None; layer.hide()
     elif op == "grab": layer.grab(a)

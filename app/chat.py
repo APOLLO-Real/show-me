@@ -57,7 +57,7 @@ class Dock:
 class EffectPanel(threading.Thread):
     """Fills the docked panel and picks up what was asked, through the app's control connection."""
     FILE = "Claude.jsx"
-    def __init__(self, main): super().__init__(daemon=True); self.main = main; self.want = threading.Event(); self.sent = None; self.seen = None; self.watched = 0; self.fresh = None; self.start()
+    def __init__(self, main): super().__init__(daemon=True); self.main = main; self.want = threading.Event(); self.sent = None; self.seen = 0; self.watched = 0; self.fresh = None; self.start()
 
     def call(self, tool, **a): return json.loads(server.craft_call("effectcraft", tool, a)[0]["text"] or "null")
     def find(self): return next((w["window"] for w in self.call("script_ui", action="list") if w.get("script") == self.FILE), None)
@@ -75,8 +75,8 @@ class EffectPanel(threading.Thread):
                 if old and self.fresh != server.screen.find("effectcraft")[1]: self.call("script_ui", action="close", window=old); old = None  # the app reopened its own, maybe older, copy
                 if not old:
                     self.call("execute_command", command="file.installScriptUIPanel", params={"path": os.path.join(HERE, self.FILE)})
-                    self.call("execute_command", command="window.scriptPanel", params={"name": self.FILE}); time.sleep(0.4); self.fresh = server.screen.find("effectcraft")[1]
-                self.sent = self.seen = None; miss = 0
+                    self.call("execute_command", command="window.scriptPanel", params={"name": self.FILE}); self.seen = 0; time.sleep(0.4); self.fresh = server.screen.find("effectcraft")[1]
+                self.sent = None; miss = 0
                 while miss < 3:
                     w = self.find()
                     if not w: miss += 1; time.sleep(0.4); continue
@@ -88,8 +88,10 @@ class EffectPanel(threading.Thread):
 
     def turn(self, w):
         kids = {c["name"]: c for c in self.call("script_ui", action="get", window=w)["root"]["children"]}; got = kids["out"]["text"]; t = self.main.talk("effectcraft")
-        if self.seen is not None and got != self.seen and got: k = json.loads(got); k.pop("n", None); ui.later(t.do, **k)
-        self.seen = got; wide = int(kids["page"]["bounds"][2] or 224)
+        sent = json.loads(got) if got else []; sent = sent if isinstance(sent, list) else [sent]; new = [m for m in sent if m["n"] > self.seen]
+        for m in new: self.seen = m.pop("n"); ui.later(t.do, **m)
+        if sent: self.sent = None  # tell the panel how far it was read
+        wide = int(kids["page"]["bounds"][2] or 224)
         if (w, t.rev, wide) != self.sent:
             self.sent = (w, t.rev, wide); s = t.state(); lines = []; fit = max(20, int(wide / 6.6)); last = max((n for n, (k, _) in enumerate(t.log) if k == "plan"), default=-1); plan = None
             def put(x, mark="", then=""):
@@ -105,7 +107,7 @@ class EffectPanel(threading.Thread):
             if not lines: put(s["hello"])
             if s["status"]: lines += ["", ""]; lines.pop(); put(s["status"])
             items = [{"t": ("▸ " if i in s["on"] else "") + x, "v": i in plan.get("ticks", [])} for i, x in enumerate(plan["items"], 1)] if plan else []
-            self.call("script_ui", action="set", window=w, widget="in", value=json.dumps({"text": "\n".join(lines[-26:]), "title": plan["title"] if plan else "", "items": items, "busy": s["busy"], "voice": s["voice"], "mode": s["mode"], "agent": s["agent"], "files": s["files"], "signin": s["signin"]}, ensure_ascii=False))
+            self.call("script_ui", action="set", window=w, widget="in", value=json.dumps({"text": "\n".join(lines[-26:]), "title": plan["title"] if plan else "", "items": items, "busy": s["busy"], "voice": s["voice"], "mode": s["mode"], "agent": s["agent"], "files": s["files"], "signin": s["signin"], "ack": self.seen, "took": s["took"]}, ensure_ascii=False))
 
 # ---------------------------------------------------------------- Blender and the shortcut ask here
 class Door(threading.Thread):
@@ -148,7 +150,7 @@ def knock(op, **k):
     except (OSError, ValueError, KeyError): return False
 
 class Main:
-    def __init__(self): self.talks = {}; self.left = time.time(); self.dock = Dock(self); self.panel = EffectPanel(self); self.door = Door(self); self.met = None; self.since = 0; ui.every(30000, self.tidy); ui.every(400, self.meet)
+    def __init__(self): self.talks = {}; self.left = time.time(); self.dock = Dock(self); self.panel = EffectPanel(self); self.door = Door(self); self.met = None; self.tried = None; self.since = 0; ui.every(30000, self.tidy); ui.every(400, self.meet)
     def talk(self, app):
         if app not in self.talks: self.talks[app] = Talk(app, ui)
         return self.talks[app]
@@ -187,7 +189,7 @@ class Main:
             return
         a, b = n["from"], n["app"]; t, u = self.talk(a), self.talk(b); w = server.screen.find(b); self.left = time.time()
         if t.busy: return
-        if self.met != (a, n["t"]):
+        if self.met != (a, n["t"]) and not self.tried:
             self.met = (a, n["t"]); self.since = 0
             t.keep("claude", f"I'll meet you in **{NAMES[b]}** once you've got the window in focus." if w else f"Open **{NAMES[b]}**, or say \"open it\" and I will. I'll meet you there once its window is in focus.")
             t.note(f"Waiting for you in {NAMES[b]}.")
@@ -195,9 +197,12 @@ class Main:
         self.since = self.since or time.time()  # a window can be there before the app answers
         ready = server.bridge() if b == "blender" else server.listening(server.CRAFT[b][0]) if server.CRAFT[b][0] else True
         if u.busy or time.time() - self.since < (0.8 if ready else 6): return
-        handover.clear(RUN); self.met = None; t.note("")
+        if self.tried == (n["t"], u.kind.key): return  # it did not work with this agent; another one, or a sign-in, starts it again
+        self.met = None; t.note("")
         if not (self.dock.on and self.dock.talk is u): self.shortcut(b)
-        u.ask(handover.told(n), came=True); u.note(f"Picking up from {NAMES[a]}…")
+        u.ask(handover.told(n), came=True)
+        if u.busy: handover.clear(RUN); self.tried = None; u.note(f"Picking up from {NAMES[a]}…")
+        else: self.tried = (n["t"], u.kind.key); u.note(f"{u.status}\nThen I'll carry on from {NAMES[a]}." if u.status else f"I could not carry on from {NAMES[a]} yet.")
 
     def tidy(self):
         """Leave memory when nobody is using it; conversations are kept."""

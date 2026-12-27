@@ -72,17 +72,20 @@ def card(s, k):
         f = font(size * k, bold); a, b = f.getmetrics()
         for line in wrap(t, f, wide - 2 * pad - (54 * k if i == 0 else 0)): put.append((y, line, f, col)); y += a + b
         y += gap * k
+    if s.get("ask"): y += 38 * k
     m = Image.new("RGBA", (wide, round(y + pad - 4 * k))); d = ImageDraw.Draw(m); d.rounded_rectangle((0, 0, m.width - 1, m.height - 1), 12 * k, (*INK, 243), (70, 74, 84, 255))
     for y, line, f, col in put: d.text((pad, y), line, (*col, 255), f)
     return m
 
-def stopper(k):
-    m = Image.new("RGBA", (round(50 * k), round(24 * k))); d = ImageDraw.Draw(m); d.rounded_rectangle((0, 0, m.width - 1, m.height - 1), 6 * k, (42, 45, 54, 255)); d.text((m.width / 2, m.height / 2), "Stop", (*PAPER, 255), font(12 * k), "mm"); return m
+def stopper(k, t="Stop", w=50, h=24):
+    m = Image.new("RGBA", (round(w * k), round(h * k))); d = ImageDraw.Draw(m); d.rounded_rectangle((0, 0, m.width - 1, m.height - 1), 6 * k, (42, 45, 54, 255)); d.text((m.width / 2, m.height / 2), t, (*PAPER, 255), font(12 * k), "mm"); return m
 
+ANSWERS = (("done", "Done", 16, 70), ("lost", "I don't see this", 94, 130))  # what they can press on their turn: event, words, place, width
 class Layer:
     def __init__(self):
         self.box, self.cardw, self.cur, self.stop = winui.Glass("box"), winui.Glass("card"), winui.Glass("cursor"), winui.Glass("stop", lambda: say(ev="stop"))
-        self.all = (self.box, self.cardw, self.stop, self.cur); self.s = self.card = self.path = self.host = self.box_t = self.click_t = None; self.tip = None; self.k = 1; self.off = (0, 0); self.moving = self.watching = False
+        self.answers = [(winui.Glass(ev, lambda ev=ev: say(ev=ev)), t, x, w) for ev, t, x, w in ANSWERS]
+        self.all = (self.box, self.cardw, self.stop, *(g for g, *_ in self.answers), self.cur); self.s = self.card = self.path = self.host = self.box_t = self.click_t = None; self.tip = None; self.k = 1; self.off = (0, 0); self.moving = self.watching = False
 
     def step(self, s):
         f = s["frame"]; self.s = s; self.k = scale(s["xid"]); aim = s.get("cursor"); self.off = (0, 0); self.home = f[:2]; self.box_t = self.click_t = None
@@ -100,11 +103,15 @@ class Layer:
         self.box.hide()
         if self.card: self.cardw.draw(self.card, *self.at); self.stop.draw(stopper(self.k), self.at[0] + self.card.width - 58 * self.k, self.at[1] + 8 * self.k)
         else: self.cardw.hide(); self.stop.hide()
+        for g, t, x, w in self.answers:
+            if self.card and s.get("ask"): g.draw(stopper(self.k, t, w, 28), *self.spot(x))
+            else: g.hide()
         if aim: self.cur.draw(pointer(self.k), self.tip[0] - 40 * self.k, self.tip[1] - 40 * self.k)
         else: self.cur.hide()
         self.go()
         if not self.watching: self.watching = True; winui.every(60, self.stick)
 
+    def spot(self, x, dx=0, dy=0): return self.at[0] + x * self.k + dx, self.at[1] + self.card.height - 42 * self.k + dy
     def place(self, f):
         k = self.k; w, h = self.card.size; box = self.s.get("box"); gap = 26 * k; fx, fy, fw, fh = f
         if not box: return (fx + fw / 2 - w / 2, fy + fh - h - 40 * k)
@@ -114,18 +121,18 @@ class Layer:
             if px >= fx + 4 and py >= fy + 4 and px + w <= fx + fw - 4 and py + h <= fy + fh - 4: return (px, py)
         return (x + bw - w - 16, max(fy + 8, y + bh - h - 16))
 
-    def follow(self, box, aim):
+    def follow(self, box, aim, size=None):
         if self.s and not self.path and not TEST: self.s["box"], self.s["cursor"] = box, aim; self.tip = tuple(aim); self.paint(time.monotonic(), True)
 
     def stick(self):
         """The window was moved: go along. It was closed: stop."""
         if not self.s: self.watching = False; return False
-        if not user.IsWindow(self.host): self.clear(); say(ev="stop"); self.watching = False; return False
+        if not user.IsWindow(self.host): self.clear(); say(ev="stop", why="closed"); self.watching = False; return False
         x, y, *_ = win.client(self.host); off = (x - self.home[0], y - self.home[1])
         if off != self.off and not user.IsIconic(self.host):
             self.off = off; dx, dy = off; self.cur.move(self.tip[0] - 40 * self.k + dx, self.tip[1] - 40 * self.k + dy)
             if self.s.get("box"): self.box.move(self.s["box"][0] - 5 * self.k - 2 + dx, self.s["box"][1] - 5 * self.k - 2 + dy)
-            if self.at: self.cardw.move(self.at[0] + dx, self.at[1] + dy); self.stop.move(self.at[0] + self.card.width - 58 * self.k + dx, self.at[1] + 8 * self.k + dy)
+            if self.at: self.cardw.move(self.at[0] + dx, self.at[1] + dy); self.stop.move(self.at[0] + self.card.width - 58 * self.k + dx, self.at[1] + 8 * self.k + dy); [g.move(*self.spot(x, dx, dy)) for g, _, x, _ in self.answers]
 
     def go(self):
         if not self.moving: self.moving = True; winui.every(8, self.frame)
@@ -161,7 +168,7 @@ class Layer:
             k = self.k; ox, oy = a["at"]; im = im.convert("RGBA"); b = self.s.get("box")
             def on(p, x, y): im.alpha_composite(p, (max(0, round(x)), max(0, round(y))), (max(0, -round(x)), max(0, -round(y))))
             if b: on(outline(round(b[2] + 10 * k + 4), round(b[3] + 10 * k + 4), 1, k), b[0] - 5 * k - 2 - ox, b[1] - 5 * k - 2 - oy)
-            if self.card: on(self.card, self.at[0] - ox, self.at[1] - oy); on(stopper(k), self.at[0] + self.card.width - 58 * k - ox, self.at[1] + 8 * k - oy)
+            if self.card: on(self.card, self.at[0] - ox, self.at[1] - oy); on(stopper(k), self.at[0] + self.card.width - 58 * k - ox, self.at[1] + 8 * k - oy); [on(stopper(k, t, w, 28), *self.spot(x, -ox, -oy)) for _, t, x, w in (self.answers if self.s.get("ask") else ())]
             if self.s.get("cursor"): on(pointer(k), self.tip[0] - 40 * k - ox, self.tip[1] - 40 * k - oy)
             im = im.convert("RGB")
         W, H = im.size; x, y, w, h = a.get("crop") or [0, 0, W, H]; x, y = max(0, int(x)), max(0, int(y)); w, h = int(min(w, W - x)), int(min(h, H - y))
@@ -176,7 +183,7 @@ def main():
     def order(a):
         op = a.pop("op")
         if op == "step": layer.step(a)
-        elif op == "follow": layer.follow(a["box"], a["cursor"])
+        elif op == "follow": layer.follow(a["box"], a["cursor"], a.get("size"))
         elif op == "click": layer.click()
         elif op == "clear": layer.clear()
         elif op == "grab": layer.grab(a)

@@ -62,8 +62,21 @@ def props(x, skip=("rna_type", "is_active", "show_expanded", "select", "executio
 def tree(t):
     return t and [[(n.name, n.bl_idname, props(n), [plain(getattr(i, "default_value", None)) for i in n.inputs]) for n in t.nodes], [(l.from_node.name, l.from_socket.identifier, l.to_node.name, l.to_socket.identifier) for l in t.links]]
 out = []
+def shape(d):  # where its points are; counts alone do not show that something was reshaped
+    try:
+        import numpy as np
+        if getattr(d, "is_editmode", False) and hasattr(d, "vertices"):
+            import bmesh; b = bmesh.from_edit_mesh(d); return hashlib.sha1(repr([tuple(round(c, 5) for c in v.co) for v in b.verts]).encode()).hexdigest() if len(b.verts) < 60000 else len(b.verts)
+        h = hashlib.sha1()
+        for pts in [d.vertices] if hasattr(d, "vertices") else [q for s in d.splines for q in (s.points, s.bezier_points)] if hasattr(d, "splines") else []:
+            if len(pts): k = 4 if pts.bl_rna.identifier == "SplinePoints" or type(pts[0]).__name__ == "SplinePoint" else 3; a = np.empty(len(pts) * k, np.float32); pts.foreach_get("co", a); h.update(a.tobytes())
+        if hasattr(d, "body"): h.update(d.body.encode())
+        return h.hexdigest()
+    except Exception: return ""
 for o in list(bpy.data.objects)[:400]:
     d = o.data; out.append((o.name, plain([c for r in o.matrix_basis for c in r]), o.hide_viewport, o.hide_render, [(m.name, props(m)) for m in o.modifiers], [(c.name, props(c)) for c in o.constraints], [s.name for s in o.material_slots], d and d.name, d and [len(getattr(d, k)) for k in ("vertices", "splines", "polygons") if hasattr(d, k)], d and o.type in {"LIGHT", "CAMERA", "FONT"} and props(d)))
+for o in list(bpy.data.objects)[:400]:
+    if o.data: out.append((o.name, shape(o.data)))
 for m in bpy.data.materials: out.append((m.name, props(m), tree(m.node_tree)))
 for g in bpy.data.node_groups: out.append((g.name, tree(g)))
 for s in bpy.data.scenes: out.append((s.name, s.world and (s.world.name, tree(s.world.node_tree)), tree(getattr(s, "node_tree", None)), props(s.render), sorted(s.collection.all_objects.keys())))
@@ -81,7 +94,7 @@ class Lost(Exception): pass
 
 class Demo:
     """One demonstration in one app. begin() before the first change, note() after each, back() at the end."""
-    def __init__(self, app, blender, call, tools): self.app = app; self.blender = blender; self.call = call; self.tools = tools; self.on = False
+    def __init__(self, app, blender, call, tools, where=lambda: ""): self.where = where; self.app = app; self.blender = blender; self.call = call; self.tools = tools; self.on = False
 
     # ---- how each app tells its state and undoes
     def state(self):
@@ -113,9 +126,12 @@ class Demo:
         raise Lost("this app has no undo that can be reached")
 
     def begin(self):
-        if self.on: return
+        """Before each change. False when the person did something since the last one: then a demo must not go on, nor be undone over their work."""
+        if self.on: return not self.mixed()
         if self.app == "blender": self.blender("bpy.ops.ed.undo_push(message='Claude: before the demo')")
-        self.hand = self.paint(); self.first = self.last = self.state(); self.n = 0; self.on = True
+        self.hand = self.paint(); self.first = self.last = self.state(); self.n = 0; self.place = self.where(); self.on = True; return True
+
+    def mixed(self): return self.where() != self.place or self.state() != self.last
 
     def paint(self):
         """The colours in hand, which undo leaves alone, or None."""
@@ -133,8 +149,9 @@ class Demo:
         """Returns what happened, in words; empty when there was nothing to take back."""
         if not self.on: return ""
         self.on = False
+        if self.where() != self.place: return "The person went to another document during the demo, so nothing was undone. What the demo added is still in the document it was shown in; tell them what that is, so that they can remove it there."
         if self.state() != self.last: return "The person changed something after the demo, so the demo was left in place. Tell them which parts are the demo's; they can remove those."
-        if self.last == self.first and self.app != "blender": return "The app reports no change from the demo. If the picture shows one, tell them which, and that Ctrl+Z removes it."
+        if self.last == self.first: return "The app reports no change from the demo. If the picture shows one, tell them which, and that Ctrl+Z removes it."
         steps = 0
         try:
             for _ in range(self.n if self.app == "blender" else 1 if self.app == "effectcraft" else self.n * 4 + 2):

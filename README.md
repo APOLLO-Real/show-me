@@ -11,7 +11,8 @@ You need Blender or one of the ArtCraft apps, and one of these, with your own ac
 - [Claude Code](https://code.claude.com/docs/en/setup), with a Claude subscription
 - [Codex](https://developers.openai.com/codex/cli), with a ChatGPT plan (on Linux, the one inside the ChatGPT app is found too)
 - [OpenClaw](https://docs.openclaw.ai/install), running on the same computer
- Then get the installer from this repo's Releases page:
+
+Then get the installer from this repo's Releases page:
 
 - **Windows 10 and 11:** open the `.msi`. It needs no administrator.
 - **Linux Mint 22 and Ubuntu 24.04 (X11):** open the `.deb`, or run `sudo apt install ./` followed by its name.
@@ -47,6 +48,11 @@ app's own undo list and the settings of your shapes, writes down what you do und
 when it is done; undo takes the tick away. Stop for a while and the agent looks at where you are and helps with the
 next one. Apps that do not tell what was done in them (PdfCraft) go one step at a time instead.
 
+**When it goes differently.** Pressed Enter too early, closed the box, or went another way? Show Me notices when what a step
+points at is gone, stops pointing, and the agent goes on from what you have now. On the card, *Done* says you did it and
+*I don't see this* says that the step does not fit your screen. You can also write while it waits: it reads that at once.
+If you did something of your own in the middle of a demo, the demo stops and nothing of yours is undone.
+
 **Moving to another app.** When a job needs one, the agent leaves a short note of what you are making and what
 comes next, says "I'll meet you in Blender once you've got the window in focus", and the chat over there
 carries on by itself when that window is in front. It does not move your windows.
@@ -77,7 +83,8 @@ The program is in `app/`. How the installers are built is in `packaging/README.m
 |---|---|
 | `chat.py`, `talk.py` | the chat process: docking, EffectCraft panel, and one conversation per app |
 | `agents.py` | Claude Code, Codex and OpenClaw, all used the same way |
-| `server.py` | the MCP server with the tools: open_app, switch_app, look, show, run, picture, example, earlier, remember, settings, clear |
+| `server.py` | the MCP server with the tools: open_app, switch_app, look, show, run, picture, example, earlier, tick, remember, settings, clear |
+| `spots.py` | whether what a step points at is still there, and what its fields read |
 | `learn.py` | the memory |
 | `blender_addon.py`, `Claude.jsx` | the panels inside Blender and EffectCraft |
 | `demo.py` | human mode: tells looking from changing, and takes a demo back |
@@ -88,9 +95,11 @@ The program is in `app/`. How the installers are built is in `packaging/README.m
 | `voice.py`, `voices/` | speech with Piper |
 
 Connections are on this computer only and need a key that lies in a private folder. ArtCraft apps
-can be driven only when started with their control port on (`open_app` does that); PdfCraft can only be pointed at. Blender's MCP
+can be driven only when started with their control port on (`open_app` does that); PdfCraft can only be pointed at, and so can
+newer DesignCraft and WordCraft unless you let agents use the window in their own settings. Blender's MCP
 add-on is used if the tab is not there. For testing: SHOW_ME_TEST=1 (never draws on the screen),
 SHOW_ME_CLAUDE and SHOW_ME_CODEX (another program in their place), SHOW_ME_CHATS, SHOW_ME_DATA.
+`python3 -m unittest discover -s tests` runs the wrong turns people take, without any app or account.
 
 ## Licence
 

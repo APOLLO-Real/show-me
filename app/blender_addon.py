@@ -156,7 +156,9 @@ class Tab:
         if S["partial"].strip(): text(col, S["partial"])
         if S["status"]: text(col, S["status"]); col.separator()
         if S["signin"]: col.operator("show_me.do", text=S["signin"]).op = "signin"
-        if S["busy"]: col.operator("show_me.do", text="Stop", icon="X").op = "stop"
+        if S["busy"]:
+            col.operator("show_me.do", text="Stop", icon="X").op = "stop"
+            r = col.row(); r.scale_y = 1.3; r.prop(wm, "show_me_question", text="", placeholder="Not what you see? Say so here")
         else:
             col.operator("show_me.do", text="Highlight a part…", icon="SELECT_SET").op = "point"
             row = col.row(align=True); row.operator("show_me.do", text="Attach…", icon="FILE_IMAGE").op = "browse"; row.operator("show_me.do", text="Paste", icon="PASTEDOWN").op = "paste"

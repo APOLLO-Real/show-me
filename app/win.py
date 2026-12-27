@@ -85,6 +85,14 @@ class Screen:
     def active_pid(self): h = user.GetForegroundWindow(); return pid_of(h) if h else None
     def pointer(self): p = W.POINT(); user.GetCursorPos(C.byref(p)); return p.x, p.y, bool(user.GetAsyncKeyState(1) & 0x8000)
 
+    def ended(self, app, pid): return not exe_of(pid)  # its window may only be on another desktop
+
+    def over(self, x, y, skip=None):
+        """Whose window is there: the process, or None when that cannot be told. skip: our own drawing."""
+        for h in self.windows():
+            pid = pid_of(h); r = W.RECT(); user.GetWindowRect(h, C.byref(r))
+            if pid != skip and r.left <= x < r.right and r.top <= y < r.bottom: return pid
+
     # moving the app aside to make room for the chat
     def slack(self, h):
         """Windows counts an invisible border as part of a window; this is how wide it is on each side."""
@@ -97,7 +105,7 @@ class Screen:
     def maximise(self, h, on): user.ShowWindow(h, 3 if on else 9)
     def order(self): return self.windows()[::-1]
 
-ROLES = {50000: "push button", 50002: "check box", 50003: "combo box", 50004: "text", 50005: "link", 50007: "list item", 50011: "menu item", 50013: "radio button", 50015: "slider", 50016: "spin button", 50019: "page tab", 50020: "label", 50024: "tree item"}
+ROLES = {50000: "push button", 50002: "check box", 50003: "combo box", 50004: "text", 50005: "link", 50007: "list item", 50011: "menu item", 50013: "radio button", 50015: "slider", 50016: "spin button", 50019: "page tab", 50020: "label", 50024: "tree item", 50032: "dialog"}
 def buttons(hwnd, pid, box):
     """Named controls, their boxes counted from the window's inner corner, from what the app tells screen readers."""
     import comtypes, comtypes.client
@@ -105,11 +113,17 @@ def buttons(hwnd, pid, box):
     try:
         comtypes.client.GetModule(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "UIAutomationCore.dll")); from comtypes.gen import UIAutomationClient as A
         a = comtypes.client.CreateObject(A.CUIAutomation, interface=A.IUIAutomation); ask = a.CreateCacheRequest()
-        for p in (30001, 30003, 30005, 30022): ask.AddProperty(p)  # where, what kind, name, out of sight
+        for p in (30001, 30003, 30005, 30022, 30045, 30047, 30079, 30086): ask.AddProperty(p)  # where, what kind, name, out of sight; then what a field reads: words, number, chosen, ticked
         found = a.ElementFromHandle(hwnd).FindAllBuildCache(4, a.ControlViewCondition, ask); out = []
         for i in range(min(found.Length, 1500)):
             e = found.GetElement(i); r = e.CachedBoundingRectangle; role = ROLES.get(e.CachedControlType)
-            if role and not e.CachedIsOffscreen and r.right > r.left and r.bottom > r.top: out.append({"role": role, "name": e.CachedName or "", "box": [r.left - box[0], r.top - box[1], r.right - r.left, r.bottom - r.top]})
+            if role and not e.CachedIsOffscreen and r.right > r.left and r.bottom > r.top:
+                q = {"role": role, "name": e.CachedName or "", "box": [r.left - box[0], r.top - box[1], r.right - r.left, r.bottom - r.top]}
+                try:
+                    if role in ("check box", "radio button"): q["value"] = "on" if e.GetCachedPropertyValue(30086 if role == "check box" else 30079) else "off"
+                    elif role in ("text", "spin button", "slider", "combo box"): q["value"] = str(e.GetCachedPropertyValue(30045) or (f"{e.GetCachedPropertyValue(30047):g}" if role in ("spin button", "slider") else ""))
+                except Exception: pass  # it has none
+                out.append(q)
         return out
     except Exception: return []  # names are a help, not a must: pointing by position still works
     finally: comtypes.CoUninitialize()

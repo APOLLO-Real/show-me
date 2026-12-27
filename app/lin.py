@@ -73,6 +73,20 @@ class Screen:
         with self.lock:
             q = self.root.query_pointer(); return q.root_x, q.root_y, bool(q.mask & X.Button1Mask)
 
+    def ended(self, app, pid): return not self.find(app)
+
+    def over(self, x, y, skip=None):
+        """Whose window is there: the process, or None when that cannot be told. skip: our own drawing, which lets clicks through."""
+        with self.lock:
+            for xid in reversed(self.prop(self.root, "_NET_CLIENT_LIST_STACKING") or []):
+                w = self.d.create_resource_object("window", xid)
+                try:
+                    pid = (self.prop(w, "_NET_WM_PID") or [None])[0]
+                    if pid == skip or w.get_attributes().map_state != X.IsViewable: continue
+                    g = w.get_geometry(); t = w.translate_coords(self.root, 0, 0)
+                except error.XError: continue
+                if -t.x <= x < -t.x + g.width and -t.y <= y < -t.y + g.height: return pid
+
     # moving the app aside to make room for the chat
     def state(self, xid):
         """(maximised, [x, y, w, h] with the frame, room on that screen)"""

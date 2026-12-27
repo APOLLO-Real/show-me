@@ -59,14 +59,21 @@ class View:
         f = FORMAT(size=116, mask=0x40000000, col=rgb(TEXT)); self.msg(self.entry, 0x0444, 4, C.addressof(f)); self.msg(self.entry, 0x0444, 0, C.addressof(f))
 
     # ---- what the person does
+    drew = None
     def words(self): b = C.create_unicode_buffer(8192); user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, C.c_int]; user.GetWindowTextW(self.entry, b, 8192); return b.value.replace("\r\n", "\n").replace("\r", "\n")
     def send(self):
-        if self.talk.busy: return self.talk.do("stop")
         t = self.words()
+        if self.talk.busy and not t.strip() and not self.talk.files: return self.talk.do("stop")
         if t.strip() or self.talk.files: self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("ask", text=t)
+    def act(self, t): return "Ask" if not t.busy else "Send" if self.words().strip() or t.files else "Stop"
+    def label(self):
+        """The button says Send as soon as there is something to send."""
+        if not self.talk: return
+        t = self.act(self.talk); w = C.create_unicode_buffer(64); user.GetWindowTextW(self.b["go"], w, 64)
+        if w.value != t: new = C.create_unicode_buffer(t); self.msg(self.b["go"], 0x0C, 0, C.addressof(new)); user.InvalidateRect(self.b["go"], None, True)
     def point(self):
         if self.talk.busy: return
-        t = self.words(); self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("point", text=t)
+        self.drew = (self.talk, self.talk.took, self.words()); self.talk.do("point", text=self.drew[2])  # the draft stays until a part was chosen
     def press(self, name): {"mark": self.point, "close": self.away, "go": self.send, "human": lambda: self.talk.do("mode", mode="human"), "slop": lambda: self.talk.do("mode", mode="slop"), **{a: lambda a=a: self.talk.do("agent", agent=a) for a in AGENTS}}.get(name, lambda: self.talk.do(name))()
 
     def proc(self, h, m, w, l):
@@ -75,8 +82,9 @@ class View:
         if m == 0x4E:
             n = C.cast(l, C.POINTER(FILTER)).contents
             if n.head.code != 0x0700: return 0
+            if n.head.h == self.entry and n.msg in (0x101, 0x102): later(self.label)
             if n.head.h == self.entry and n.msg == 0x100 and n.w == 13 and not user.GetAsyncKeyState(0x10) & 0x8000:
-                if not self.talk.busy: later(self.send)
+                if self.words().strip() or self.talk.files: later(self.send)
                 return 1
             if n.head.h == self.entry and n.msg == 0x100 and n.w == 0x56 and user.GetKeyState(0x11) & 0x8000 and not user.GetKeyState(0x12) & 0x8000:
                 has = user.IsClipboardFormatAvailable  # copied files, or a picture without words, become an attachment
@@ -119,6 +127,9 @@ class View:
 
     # ---- what it shows
     def draw(self, t):
+        if self.drew and self.drew[0] is t and t.took != self.drew[1]:
+            if self.words() == self.drew[2]: self.msg(self.entry, 0x0C, 0, 0); self.colour()
+            self.drew = None
         self.talk = t; r = Rtf(self.k); self.rows = []; last = max((n for n, (kind, _) in enumerate(t.log) if kind == "plan"), default=-1)
         r.put(NAMES[t.app] + "\n\n", 2, 13)
         if not t.log: r.put(t.hello, 2)
@@ -133,7 +144,7 @@ class View:
         if t.partial.strip(): r.rich(t.partial); r.put("\n\n", size=9)
         if t.status: r.put(t.status, 2, 13)
         b = r.text().encode("ascii"); s = SETTEXT(0, 0); self.msg(self.log, 0x0461, C.addressof(s), C.cast(C.c_char_p(b), P).value); self.msg(self.log, 0x0115, 7, 0)
-        for n, text in (("voice", "Voice on" if server.prefs()["speak"] else "Voice off"), ("go", "Stop" if t.busy else "Ask"), ("signin", t.sign_label), ("detach", self.held(t))):
+        for n, text in (("voice", "Voice on" if server.prefs()["speak"] else "Voice off"), ("go", self.act(t)), ("signin", t.sign_label), ("detach", self.held(t))):
             w = C.create_unicode_buffer(64); user.GetWindowTextW(self.b[n], w, 64)
             if w.value != text: new = C.create_unicode_buffer(text); self.msg(self.b[n], 0x0C, 0, C.addressof(new)); user.InvalidateRect(self.b[n], None, True)
         for n in ("human", "slop", *AGENTS): user.InvalidateRect(self.b[n], None, True)

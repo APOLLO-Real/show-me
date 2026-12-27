@@ -72,7 +72,7 @@ class View(Gtk.Window):
         self.mark = button("Highlight a part…", self.point, "mark"); self.mark.set_tooltip_text("Drag a box around anything in the app to be told what it is, what it does and how to make it. Type a question first if you have one.")
         self.clip = button("Attach…", lambda: self.do("browse"), "mark"); self.clip.set_tooltip_text("Pictures, videos or other files to go with your question. You can also paste one with Ctrl+V, or drop it anywhere on this panel.")
         tools = Gtk.Box(spacing=8, margin_start=12); tools.pack_start(self.mark, False, False, 0); tools.pack_start(self.clip, False, False, 0)
-        self.held = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.held.get_style_context().add_class("files"); self.shown = None
+        self.held = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.held.get_style_context().add_class("files"); self.shown = self.drew = None
         self.entry.connect("paste-clipboard", self.paste); self.entry.drag_dest_unset()  # the whole panel takes files instead
         self.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY); self.drag_dest_add_uri_targets(); self.drag_dest_add_image_targets(); self.connect("drag-data-received", self.dropped)
         row = Gtk.Box(spacing=8, margin=12, margin_top=4); row.get_style_context().add_class("ask"); row.pack_start(hold, True, True, 0); row.pack_start(self.go, False, False, 0)
@@ -82,9 +82,10 @@ class View(Gtk.Window):
         self.connect("key-press-event", lambda _, e: e.keyval == Gdk.KEY_Escape and (self.away() or True)); self.xid = None
 
     def do(self, op, **k): self.talk.do(op, **k)
-    def ready(self): self.go.set_label("Stop" if self.talk.busy else "Ask"); self.mark.set_sensitive(not self.talk.busy); self.go.set_sensitive(self.talk.busy or self.entry.get_buffer().get_char_count() > 0 or bool(self.talk.files))
+    def something(self): return self.entry.get_buffer().get_char_count() > 0 or bool(self.talk.files)
+    def ready(self): self.go.set_label("Ask" if not self.talk.busy else "Send" if self.something() else "Stop"); self.mark.set_sensitive(not self.talk.busy); self.go.set_sensitive(self.talk.busy or self.something())
     def send(self):
-        if self.talk.busy: return self.do("stop")
+        if self.talk.busy and not self.something(): return self.do("stop")
         b = self.entry.get_buffer(); t = b.get_text(*b.get_bounds(), False); b.set_text(""); self.do("ask", text=t)
     def paste(self, w):
         """A copied picture or file becomes an attachment; words are pasted as always."""
@@ -109,14 +110,18 @@ class View(Gtk.Window):
             name = Gtk.Label(label=f["name"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, margin_start=4); name.set_tooltip_text(f["file"]); b.pack_start(name, True, True, 0)
             off = button("✕", lambda i=i: self.do("detach", i=i)); off.get_accessible().set_name(f"Remove {f['name']}"); off.set_tooltip_text("Remove"); b.pack_start(off, False, False, 0); self.held.pack_start(b, False, False, 0)
         self.held.show_all()
-    def point(self): b = self.entry.get_buffer(); t = b.get_text(*b.get_bounds(), False); b.set_text(""); self.do("point", text=t)
+    def words(self): b = self.entry.get_buffer(); return b.get_text(*b.get_bounds(), False)
+    def point(self): self.drew = (self.talk, self.talk.took, self.words()); self.do("point", text=self.drew[2])  # the draft stays until a part was chosen
     def key(self, _, e):
         if e.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not e.state & Gdk.ModifierType.SHIFT_MASK:
-            if not self.talk.busy: self.send()
+            if self.something(): self.send()
             return True
 
     def draw(self, t):
         self.talk = t; self.files(t)
+        if self.drew and self.drew[0] is t and t.took != self.drew[1]:
+            if self.words() == self.drew[2]: self.entry.get_buffer().set_text("")
+            self.drew = None
         for w in self.logs.get_children(): w.destroy()
         if not t.log: self.logs.pack_start(label(t.hello, "faint"), False, False, 0)
         last = max((n for n, (k, _) in enumerate(t.log) if k == "plan"), default=-1)

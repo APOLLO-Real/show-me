@@ -10,7 +10,7 @@ from server import DATA, RUN, desk
 
 CHATS = os.environ.get("SHOW_ME_CHATS") or os.path.join(DATA, "chats"); os.makedirs(CHATS, mode=0o700, exist_ok=True)
 from handover import NAMES
-DOING = {"look": "Looking at your project…", "show": "Showing you in the app…", "open_app": "Opening the app…", "picture": "Looking at your picture…", "example": "Finding an example…", "WebSearch": "Checking on the web…", "earlier": "Finding your earlier steps…", "switch_app": "Getting ready to switch apps…", "run": "Working in the app…"}
+DOING = {"look": "Looking at your project…", "show": "Showing you in the app…", "open_app": "Opening the app…", "picture": "Looking at your picture…", "example": "Finding an example…", "WebSearch": "Checking on the web…", "tick": "Ticking what is done…", "earlier": "Finding your earlier steps…", "switch_app": "Getting ready to switch apps…", "run": "Working in the app…"}
 
 HOW = """You are in a narrow chat panel, built into a creative app or docked beside it. The person is working on their own project and asks how to do things. You show them live, inside their app, with the show-me tools, while the panel keeps the written version.
 
@@ -24,6 +24,7 @@ HUMAN MODE: they do the work, you show how. You cannot change their project: run
    - Handing over: when the job is a handful of actions in one document, first the demo in one show, then a second show with the same plan and one step with watch: they do the whole list alone, and each item ticks itself as they do it. You know the actions' names from your demo. When they get stuck, or the controls are hard to find, use your_turn steps instead, pointing at the real menu and the real control, waiting for each.
    When what they ask for is a shape or object they will draw from nothing, demo the technique on a different one, clear of their work, and say so: theirs stays theirs to make.
 4. Then one or two sentences: the two controls that decide the look, and what pulls them in which direction. How it should look is up to them: give ranges and what they do, never the "right" value, and do not go on to tune it.
+5. It rarely goes as planned: they press Enter too early, take another way, or do three steps ahead. When show says that it ended early, look, say in half a sentence what happened, without blame, and go straight on from how things are now with a new show: the same plan, and done for the items that are finished. After any show, tick what you have seen to be done and show could not tell. Keep what they made if it can be put right. If they wrote to you meanwhile, answer that first.
 If they ask you to make it for them, say in one sentence that human mode only shows and that slop mode, at the top of the panel, does it; then offer the demo.
 If an app cannot be driven, point at everything and let them do it.
 
@@ -52,8 +53,10 @@ class Talk:
 
     def __init__(self, app, ui):
         Talk.all.append(self); self.app = app; self.ui = ui; self.agent = None; self.busy = False; self.used = time.time(); self.rev = 1; self.status = ""; self.partial = ""; self.on = []
-        self.need = ""; self.stamp = 0; self.stopping = False; self.who = None; self.files = []; self.held = None
-        self.file = os.path.join(CHATS, app + ".json"); self.now = os.path.join(RUN, app + ".now.json")
+        self.need = ""; self.stamp = 0; self.stopping = False; self.who = None; self.files = []; self.held = None; self.queued = ""
+        self.turn = 0  # counts questions; what belongs to an earlier one must not go on
+        self.took = 0  # counts drafts that were taken over, so that a panel clears its field only then
+        self.file = os.path.join(CHATS, app + ".json"); self.now = os.path.join(RUN, app + ".now.json"); self.said = os.path.join(RUN, app + ".said.json")  # server.py reads the second while it shows
         try: self.kept = json.load(open(self.file, encoding="utf8"))
         except (OSError, ValueError): self.kept = {"session": None, "log": []}
 
@@ -74,7 +77,7 @@ class Talk:
         if slop: return f"What should I make in {NAMES[self.app]}? Describe it and I'll do it in your project. Ctrl+Z undoes it."
         return f"What do you want to do in {NAMES[self.app]}? Say it in your own words. I'll demo it live, show what the controls change, then it's yours to make and tune. Saw something you like? Attach it or paste it and ask how it's made, or highlight any part of the app to learn about it."
     def state(self):
-        return {"rev": self.rev, "log": self.log, "partial": self.partial, "on": self.on, "status": self.status, "busy": self.busy, "signin": self.signin and self.sign_label, "hello": self.hello, "voice": server.prefs()["speak"], "mode": server.prefs()["mode"], "agent": self.kind.key, "files": [f["name"] for f in self.files]}
+        return {"rev": self.rev, "log": self.log, "partial": self.partial, "on": self.on, "status": self.status, "busy": self.busy, "signin": self.signin and self.sign_label, "hello": self.hello, "voice": server.prefs()["speak"], "mode": server.prefs()["mode"], "agent": self.kind.key, "files": [f["name"] for f in self.files], "took": self.took}
 
     @property
     def signin(self): return bool(self.need)
@@ -91,16 +94,19 @@ class Talk:
         if p: t = p.setdefault("ticks", []); t.remove(i) if i in t else t.append(i); self.save()
 
     def do(self, op, **k):
-        if op == "ask" and (k.get("text", "").strip() or self.files) and not self.busy: self.ask(k.get("text", "").strip())
+        if op == "ask" and (k.get("text", "").strip() or self.files): (self.add if self.busy else self.ask)(k.get("text", "").strip())
         elif op == "attach": self.attach(k.get("files") or [])
         elif op in ("browse", "paste"): self.fetch(op)
         elif op == "detach": self.detach(k.get("i"))
         elif op == "stop" and self.busy: self.stop()
-        elif op == "new": self.close(); self.detach(); self.call_off(); self.kept = {"session": None, "log": []}; self.need = ""; self.on = []; self.status = ""; self.save()
+        elif op == "new": self.queued = ""; self.held = None; self.turn += 1; self.unsay(); self.close(); self.busy = False; self.detach(); self.call_off(); self.kept = {"session": None, "log": []}; self.need = ""; self.on = []; self.status = ""; self.save()
         elif op == "point" and not self.busy: self.point(k.get("text", "").strip())
         elif op == "tick": self.tick(k["i"], k.get("entry"))
         elif op == "voice": server.settings(speak=not server.prefs()["speak"]); self.everywhere()
-        elif op == "mode": server.set_mode(k.get("mode")); self.everywhere()
+        elif op == "mode":
+            server.set_mode(k.get("mode")); self.everywhere()
+            for t in Talk.all:
+                if t.busy and t.agent: t.note("From your next question on. This one ends as it began.")
         elif op == "agent" and k.get("agent") in agents.AGENTS: self.pick(k["agent"])
         elif op == "signin" and self.need and not self.busy: self.put_right()
 
@@ -133,13 +139,13 @@ class Talk:
         if not w: return self.note(f"Open {NAMES[self.app]} first.")
         server.screen.front(w[0]); self.note("Drag a box around the part you mean. Esc cancels.")
         def got(box, part, whole):
-            if not box: return self.note("")
-            self.busy = True; self.note("Looking at that part…")
+            if not box or self.busy: return self.note("" if not self.busy else self.status)
+            self.busy = True; self.turn += 1; mine = self.turn; self.took += 1; self.note("Looking at that part…")
             def find():
                 try: near = [q["name"] for q in server.places(self.app) if q["box"][0] < box[0] + box[2] and q["box"][0] + q["box"][2] > box[0] and q["box"][1] < box[1] + box[3] and q["box"][1] + q["box"][3] > box[1]][:40]
                 except Exception: near = []
                 note = f"[They drew a box around a part of the window: {box}. The first picture is that part, the second the whole window with the box in lime. Named things there: {', '.join(near) or 'none'}.]"
-                self.ui.later(self.ask, text or "What is this part, what does it do, and how would I make it?", pictures=(part, whole), about=note)
+                self.ui.later(lambda *a, **k: self.turn == mine and self.ask(*a, **k), text or "What is this part, what does it do, and how would I make it?", pictures=(part, whole), about=note)
             threading.Thread(target=find, daemon=True).start()
         self.ui.every(250, lambda: (self.ui.pick(w[0], got), False)[1])
 
@@ -212,17 +218,31 @@ class Talk:
             self.files = []; self.send(text, False, (*pictures, *more), "\n".join(x for x in (about, note) if x), (shown or text) + f"\n▣ {names}")
         else: self.send(text, came, pictures, about)
 
+    def add(self, text):
+        """They write while an answer is under way. If something is being shown, it hears this at once and ends; otherwise it is sent when the answer is done."""
+        names = ", ".join(f["name"] for f in self.files); note = "\n".join(f"[They attached {f['file']}. picture shows it to you.]" for f in self.files); self.files = []
+        self.keep("me", text + (f"\n▣ {names}" if names else "")); self.queued = "\n".join(x for x in (self.queued, text, note) if x)
+        with open(os.open(self.said + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf8") as f: json.dump({"text": self.queued}, f, ensure_ascii=False)
+        os.replace(self.said + ".new", self.said); self.note("I'll take that in next.")
+
+    def unsay(self):
+        """True when nothing had read it."""
+        try: os.remove(self.said); return True
+        except OSError: return False
+
     def send(self, text, came=False, pictures=(), about="", shown=""):
         k = self.kind; before = ""
         if self.kept.get("by", "claude") != k.key:  # another agent than last time: it knows nothing of what was said
             said = [f"{'Person' if a == 'me' else 'Assistant'}: {w}" if a != "plan" else f"Steps shown: {w.get('title', '')}: {'; '.join(w.get('items', []))}" for a, w in self.log[-12:]]
             before = "[Earlier in this chat, answered by another assistant:\n" + "\n".join(said)[-5000:] + "]" if said else ""; self.kept["by"] = k.key; self.session = None; self.close()
-        if not came: self.keep("me", shown or ("▣ " if pictures else "") + text)
+        if not came and shown is not None: self.keep("me", shown or ("▣ " if pictures else "") + text)
+        self.turn += 1; self.new_try = True; mode = server.prefs()["mode"]
+        with open(os.path.join(RUN, self.app + ".mode"), "w") as f: f.write(mode)  # server.py keeps to it until the next question
         self.busy = True; self.partial = ""; self.need = ""; self.stopping = False; self.on = []; self.stamp = 0; self.used = time.time(); self.note("Thinking…")
         w = server.screen.find(self.app); where = "" if self.app == handover.START else f"[{self.app}: {w[3]}]" if w else f"[{self.app} is not open]"
         if not k.where(): self.need = "get"; return self.finish(k.missing)
         if not self.agent or not self.agent.running or type(self.agent) is not k: self.agent and self.agent.close(); self.agent = k(self)
-        try: self.agent.ask("\n".join(x for x in (f"[{server.prefs()['mode'].capitalize()} mode]", where, self.person() if server.prefs()["mode"] != "slop" and self.app != handover.START else "", before, about, text) if x), pictures); self.ui.every(150, self.watch)
+        try: self.agent.ask("\n".join(x for x in (f"[{mode.capitalize()} mode]", where, self.person() if mode != "slop" and self.app != handover.START else "", before, about, text) if x), pictures); self.ui.every(150, self.watch)
         except OSError as e: self.busy = False; self.note(f"{k.name} could not be started: {e}")
 
     def person(self):
@@ -234,8 +254,8 @@ class Talk:
         if n and n["from"] == self.app: handover.clear(RUN)
 
     def stop(self):
-        if self.held is not None: self.held = None; return self.finish("Stopped.")
-        a = self.agent; self.stopping = True; self.note("Stopping…"); self.ui.every(5000, lambda: (self.busy and self.agent is a and self.close(), False)[1])
+        if self.held is not None or not self.agent: self.held = None; self.turn += 1; return self.finish("Stopped.")
+        a = self.agent; mine = self.turn; self.stopping = True; self.note("Stopping…"); self.ui.every(5000, lambda: (self.busy and self.stopping and self.turn == mine and self.agent is a and self.close(), False)[1])
         try: a.stop()
         except (OSError, AttributeError): pass
 
@@ -245,12 +265,14 @@ class Talk:
             t = os.stat(self.now).st_mtime_ns
             if t != self.stamp and t > self.used * 1e9:
                 self.stamp = t; s = json.load(open(self.now, encoding="utf8")); self.on = s.get("item", []); p = self.plan()
-                if p: k = p.setdefault("ticks", []); k += [i for i in s.get("done", []) if i not in k]; k[:] = [i for i in k if i not in s.get("undone", [])]; self.save()
+                if p: k = p.setdefault("ticks", []); new = [i for i in s.get("done", []) if i not in k]; k += new; p["auto"] = p.get("auto", []) + new; k[:] = [i for i in k if i not in s.get("undone", [])]; self.save()
                 if not self.stopping: self.note("" if s.get("over") else "Your turn, in the app." + (f"\nNoted: {' › '.join(s['noted'][-8:])}" if s.get("noted") else "") if s.get("waiting") else "Showing you in the app…")
         except (OSError, ValueError): pass
         return self.busy
 
-    def finish(self, note=""): self.busy = False; self.partial = ""; self.on = []; self.used = time.time(); self.note(note)
+    def finish(self, note=""):
+        self.busy = False; self.partial = ""; self.on = []; self.used = time.time(); self.note(note); text, self.queued = self.queued, ""
+        if self.unsay() and text and not self.need: self.ui.later(lambda: self.add(text) if self.busy else self.send(text, shown=None))
 
     def event(self, a, kind, x=None):
         """What an agent tells, as agents.py lists it."""
@@ -265,7 +287,10 @@ class Talk:
         elif kind == "said" and x.strip(): self.partial = ""; self.keep("claude", x.strip())
         elif kind == "tool":
             name, given = x; p = given.get("plan") if name == "show" else None; old = self.plan()
-            if isinstance(p, dict) and (not old or old.get("title") != p.get("title") or old.get("items") != p.get("items")): self.keep("plan", dict(p))
+            if isinstance(p, dict) and old and self.new_try and old.get("items") == p.get("items"):  # the same steps, tried again
+                mine_, auto = old.get("ticks", []), old.pop("auto", []); old["ticks"] = [i for i in mine_ if i not in auto or i in (p.get("done") or [])]; self.save()
+            if isinstance(p, dict): self.new_try = False
+            if isinstance(p, dict) and (not old or old.get("title") != p.get("title") or old.get("items") != p.get("items")): self.keep("plan", {k: v for k, v in p.items() if k in ("title", "items")})
             self.note(DOING.get(name, "Working…"))
         elif kind == "done":
             if not a.running: self.agent = None
