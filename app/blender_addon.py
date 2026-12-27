@@ -6,7 +6,7 @@ import blf, bpy
 WHERE = json.loads("""@WHERE@""")  # filled in when this file is put into Blender: how to start the chat, and its private folder
 DOOR, BRIDGE = os.path.join(WHERE["run"], "chat.json"), os.path.join(WHERE["run"], "blender.json")
 TAB = "Show Me"
-S = {"rev": 0, "log": [], "partial": "", "on": [], "status": "", "busy": False, "signin": False, "voice": True, "mode": "human", "agent": "claude", "hello": "What do you want to do? Say it in your own words."}
+S = {"rev": 0, "log": [], "partial": "", "on": [], "status": "", "busy": False, "signin": False, "voice": True, "mode": "human", "agent": "claude", "files": [], "hello": "What do you want to do? Say it in your own words."}
 NAME = {"claude": "Claude", "codex": "Codex", "openclaw": "OpenClaw"}
 raised, tries = None, 0
 
@@ -109,14 +109,15 @@ def ask(wm, _):
     text = wm.show_me_question.strip()
     if text: wm["show_me_question"] = ""; tell("ask", text=text)
 
+TIPS = {"browse": "Pictures, videos or other files to go with your question", "paste": "Attach the picture or file you copied", "detach": "Remove this file", "ask": "Ask about the attached files"}
 class SHOWME_OT_do(bpy.types.Operator):
     bl_idname = "show_me.do"; bl_label = "Show Me"; bl_options = {"INTERNAL"}
     op: bpy.props.StringProperty(); mode: bpy.props.StringProperty(); agent: bpy.props.StringProperty(); i: bpy.props.IntProperty(); entry: bpy.props.IntProperty()
     @classmethod
-    def description(cls, context, p): return "Drag a box around anything in Blender to be told what it is, what it does and how to make it" if p.op == "point" else f"{NAME[p.agent]} answers, from your own {NAME[p.agent]}" if p.agent else {"human": "You are shown how. You make it and tune it", "slop": "It is made for you"}.get(p.mode, "Show Me")
+    def description(cls, context, p): return TIPS[p.op] if p.op in TIPS else "Drag a box around anything in Blender to be told what it is, what it does and how to make it" if p.op == "point" else f"{NAME[p.agent]} answers, from your own {NAME[p.agent]}" if p.agent else {"human": "You are shown how. You make it and tune it", "slop": "It is made for you"}.get(p.mode, "Show Me")
     def execute(self, context):
-        if self.op == "point": tell("point"); return {"FINISHED"}
-        send(self.op, **({"i": self.i, "entry": self.entry} if self.op == "tick" else {"mode": self.mode} if self.op == "mode" else {"agent": self.agent} if self.op == "agent" else {})); return {"FINISHED"}
+        if self.op in ("point", "browse", "paste"): tell(self.op); return {"FINISHED"}
+        send(self.op, **({"i": self.i, "entry": self.entry} if self.op == "tick" else {"i": self.i} if self.op == "detach" else {"mode": self.mode} if self.op == "mode" else {"agent": self.agent} if self.op == "agent" else {})); return {"FINISHED"}
 
 def wrap(text, wide, size):
     blf.size(0, size)
@@ -158,6 +159,10 @@ class Tab:
         if S["busy"]: col.operator("show_me.do", text="Stop", icon="X").op = "stop"
         else:
             col.operator("show_me.do", text="Highlight a part…", icon="SELECT_SET").op = "point"
+            row = col.row(align=True); row.operator("show_me.do", text="Attach…", icon="FILE_IMAGE").op = "browse"; row.operator("show_me.do", text="Paste", icon="PASTEDOWN").op = "paste"
+            for i, name in enumerate(S["files"]):
+                r = col.box().row(); r.label(text=name, icon="FILE"); o = r.operator("show_me.do", text="", icon="X", emboss=False); o.op = "detach"; o.i = i
+            if S["files"]: col.operator("show_me.do", text="Ask about this").op = "ask"
             r = col.row(); r.scale_y = 1.3; r.prop(wm, "show_me_question", text="", placeholder="Make me… Press Enter" if S["mode"] == "slop" else "How do I…? Press Enter to ask")
 
 SPACES = ("VIEW_3D", "NODE_EDITOR", "IMAGE_EDITOR", "SEQUENCE_EDITOR", "CLIP_EDITOR", "GRAPH_EDITOR")

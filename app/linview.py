@@ -1,8 +1,8 @@
 """The chat window and the main loop on Linux (GTK 3)."""
-import html, re, signal, time
+import html, os, re, signal, time
 import gi
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Pango
 import server
 from agents import AGENTS
 from handover import START
@@ -25,7 +25,8 @@ scrolledwindow, viewport { background: transparent; border: none; }
 .modes button:hover, .modes button:focus { color: #f1f0ea; } .modes button.chosen { background: #3a4150; color: #ccff33; font-weight: bold; }
 .ask { background: #1f2430; border-radius: 10px; border: 1px solid #3a4150; padding: 6px 10px; }
 textview, textview text { background: transparent; color: #f1f0ea; font-size: 14px; caret-color: #ccff33; }
-button.mark { background: none; border: 1px solid #3a4150; box-shadow: none; text-shadow: none; color: #f1f0ea; border-radius: 8px; padding: 4px 10px; margin: 4px 12px 6px 12px; }
+button.mark { background: none; border: 1px solid #3a4150; box-shadow: none; text-shadow: none; color: #f1f0ea; border-radius: 8px; padding: 4px 10px; margin: 4px 0 6px 0; }
+.files { margin: 0 12px 6px 12px; } .file { background: #262b36; border-radius: 8px; padding: 4px; } .file button { background: none; border: none; box-shadow: none; text-shadow: none; color: #aeb4bf; padding: 2px 7px; min-width: 0; } .file button:hover, .file button:focus { color: #ccff33; }
 button.mark:hover, button.mark:focus { background: #262b36; color: #ccff33; } button.mark:disabled { color: #6a7282; }
 button.go { background: #ccff33; color: #11141b; border: none; border-radius: 8px; font-weight: bold; padding: 5px 14px; box-shadow: none; text-shadow: none; }
 button.go:hover, button.go:focus { background: #dcff70; } button.go:disabled { background: #3a4150; color: #9aa1ad; }
@@ -68,18 +69,46 @@ class View(Gtk.Window):
         self.entry.get_accessible().set_name("Your question"); self.entry.get_buffer().connect("changed", lambda *_: self.ready())
         hold = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=110); hold.add(self.entry)
         self.go = button("Ask", self.send, "go"); self.go.set_valign(Gtk.Align.END)
-        self.mark = button("Highlight a part…", self.point, "mark"); self.mark.set_halign(Gtk.Align.START); self.mark.set_tooltip_text("Drag a box around anything in the app to be told what it is, what it does and how to make it. Type a question first if you have one.")
+        self.mark = button("Highlight a part…", self.point, "mark"); self.mark.set_tooltip_text("Drag a box around anything in the app to be told what it is, what it does and how to make it. Type a question first if you have one.")
+        self.clip = button("Attach…", lambda: self.do("browse"), "mark"); self.clip.set_tooltip_text("Pictures, videos or other files to go with your question. You can also paste one with Ctrl+V, or drop it anywhere on this panel.")
+        tools = Gtk.Box(spacing=8, margin_start=12); tools.pack_start(self.mark, False, False, 0); tools.pack_start(self.clip, False, False, 0)
+        self.held = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.held.get_style_context().add_class("files"); self.shown = None
+        self.entry.connect("paste-clipboard", self.paste); self.entry.drag_dest_unset()  # the whole panel takes files instead
+        self.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY); self.drag_dest_add_uri_targets(); self.drag_dest_add_image_targets(); self.connect("drag-data-received", self.dropped)
         row = Gtk.Box(spacing=8, margin=12, margin_top=4); row.get_style_context().add_class("ask"); row.pack_start(hold, True, True, 0); row.pack_start(self.go, False, False, 0)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        for w, grow in ((top, False), (pick, False), (who, False), (self.scroll, True), (self.mark, False), (row, False)): col.pack_start(w, grow, grow, 0)
+        for w, grow in ((top, False), (pick, False), (who, False), (self.scroll, True), (tools, False), (self.held, False), (row, False)): col.pack_start(w, grow, grow, 0)
         self.add(col); col.show_all(); self.connect("delete-event", lambda *_: self.away() or True)
         self.connect("key-press-event", lambda _, e: e.keyval == Gdk.KEY_Escape and (self.away() or True)); self.xid = None
 
     def do(self, op, **k): self.talk.do(op, **k)
-    def ready(self): self.go.set_label("Stop" if self.talk.busy else "Ask"); self.mark.set_sensitive(not self.talk.busy); self.go.set_sensitive(self.talk.busy or self.entry.get_buffer().get_char_count() > 0)
+    def ready(self): self.go.set_label("Stop" if self.talk.busy else "Ask"); self.mark.set_sensitive(not self.talk.busy); self.go.set_sensitive(self.talk.busy or self.entry.get_buffer().get_char_count() > 0 or bool(self.talk.files))
     def send(self):
         if self.talk.busy: return self.do("stop")
         b = self.entry.get_buffer(); t = b.get_text(*b.get_bounds(), False); b.set_text(""); self.do("ask", text=t)
+    def paste(self, w):
+        """A copied picture or file becomes an attachment; words are pasted as always."""
+        c = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        if c.wait_is_uris_available() or c.wait_is_image_available() and not c.wait_is_text_available(): w.stop_emission_by_name("paste-clipboard"); self.do("paste")
+    def dropped(self, _, ctx, x, y, data, info, when):
+        here = [p for p in (Gio.File.new_for_uri(u).get_path() for u in data.get_uris() or []) if p]; p = None if here else data.get_pixbuf()
+        if here: self.do("attach", files=here)
+        elif p: f = os.path.join(server.shared(), "Pasted", time.strftime("Dropped %Y-%m-%d %H.%M.%S.png")); os.makedirs(os.path.dirname(f), exist_ok=True); p.savev(f, "png", [], []); self.talk.attach([f], True)
+        else: self.talk.note("That could not be taken from there. Copy the picture and paste it here instead.")
+    def files(self, t):
+        """What will go with the next question, each with a small picture and a button to take it off."""
+        now = [(f["file"], f["seen"] is not None) for f in t.files]
+        if now == self.shown: return
+        self.shown = now
+        for w in self.held.get_children(): w.destroy()
+        for i, f in enumerate(t.files):
+            b = Gtk.Box(spacing=8); b.get_style_context().add_class("file")
+            if f["seen"]:
+                try: l = GdkPixbuf.PixbufLoader(); l.write(f["seen"][len(f["seen"]) // 2][0]); l.close(); p = l.get_pixbuf(); k = min(56 / p.get_width(), 36 / p.get_height()); b.pack_start(Gtk.Image.new_from_pixbuf(p.scale_simple(max(1, int(p.get_width() * k)), max(1, int(p.get_height() * k)), GdkPixbuf.InterpType.BILINEAR)), False, False, 0)
+                except GLib.Error: pass
+            name = Gtk.Label(label=f["name"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, margin_start=4); name.set_tooltip_text(f["file"]); b.pack_start(name, True, True, 0)
+            off = button("✕", lambda i=i: self.do("detach", i=i)); off.get_accessible().set_name(f"Remove {f['name']}"); off.set_tooltip_text("Remove"); b.pack_start(off, False, False, 0); self.held.pack_start(b, False, False, 0)
+        self.held.show_all()
     def point(self): b = self.entry.get_buffer(); t = b.get_text(*b.get_bounds(), False); b.set_text(""); self.do("point", text=t)
     def key(self, _, e):
         if e.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not e.state & Gdk.ModifierType.SHIFT_MASK:
@@ -87,7 +116,7 @@ class View(Gtk.Window):
             return True
 
     def draw(self, t):
-        self.talk = t
+        self.talk = t; self.files(t)
         for w in self.logs.get_children(): w.destroy()
         if not t.log: self.logs.pack_start(label(t.hello, "faint"), False, False, 0)
         last = max((n for n, (k, _) in enumerate(t.log) if k == "plan"), default=-1)

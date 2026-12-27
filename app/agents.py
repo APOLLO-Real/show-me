@@ -25,6 +25,8 @@ def program(name, *more):
     near += sorted(glob.glob(os.path.join(HOME, ".nvm/versions/node/*/bin")) + glob.glob(os.path.join(HOME, ".local/share/fnm/node-versions/*/installation/bin")), reverse=True)
     return shutil.which(name) or shutil.which(name, path=os.pathsep.join(near)) or next((p for m in more for p in sorted(glob.glob(m), reverse=True) if os.path.isfile(p)), None)
 
+def mime(b): return "image/jpeg" if b[:3] == b"\xff\xd8\xff" else "image/png"
+
 class Agent:
     """What the three have in common. `chat` gives the app, the instructions and the folder."""
     key = name = ""; link = ""; missing = ""; sign_text = ""
@@ -73,7 +75,7 @@ class Claude(Lines):
 
     def ask(self, text, pictures=()):
         if not self.running: self.start()
-        self.write({"type": "user", "message": {"role": "user", "content": [*({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(b).decode()}} for b in pictures), {"type": "text", "text": text}]}})
+        self.write({"type": "user", "message": {"role": "user", "content": [*({"type": "image", "source": {"type": "base64", "media_type": mime(b), "data": base64.b64encode(b).decode()}} for b in pictures), {"type": "text", "text": text}]}})
 
     def start(self):
         conf = {"mcpServers": {"show-me": {"type": "stdio", "command": desk.PYTHON, "args": [os.path.join(HERE, "server.py")], "env": self.tools_env()}}}
@@ -136,7 +138,7 @@ class Codex(Lines):
         self.n += 1; self.wait[self.n] = then; self.write({"id": self.n, "method": method, "params": params})
 
     def ask(self, text, pictures=()):
-        self.next = [{"type": "text", "text": text}, *({"type": "image", "url": "data:image/png;base64," + base64.b64encode(b).decode()} for b in pictures)]; self.stopping = False; self.why = ""
+        self.next = [{"type": "text", "text": text}, *({"type": "image", "url": f"data:{mime(b)};base64," + base64.b64encode(b).decode()} for b in pictures)]; self.stopping = False; self.why = ""
         if self.running and self.thread: return self.go()
         self.launch([self.where(), "app-server"])
         self.call("initialize", {"clientInfo": {"name": "show_me", "title": "Show Me", "version": server.VERSION}}, self.ready)
@@ -296,7 +298,7 @@ class OpenClaw(Agent):
             if not self.tools: self.tools = Tools(self.tools_env())
             if not self.chat.session: self.chat.session = f"show-me:{self.chat.app}:{secrets.token_hex(6)}"; tell("session", self.chat.session)
             image = lambda d, kind="image/png": {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{d}"}}
-            new = [{"role": "user", "content": [{"type": "text", "text": text}, *(image(base64.b64encode(b).decode()) for b in pictures)]}]
+            new = [{"role": "user", "content": [{"type": "text", "text": text}, *(image(base64.b64encode(b).decode(), mime(b)) for b in pictures)]}]
             for _ in range(self.ROUNDS):
                 said, calls = self.once(turn, new, tell)
                 if not self.on(turn): return

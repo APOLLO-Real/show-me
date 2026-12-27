@@ -13,8 +13,12 @@
   for (var a in names) (function (a) { agents[a] = who.add("radiobutton", undefined, names[a], { name: a }); agents[a].onClick = function () { send({ op: "agent", agent: a }); }; })(a);
   agents.claude.value = true;
   var q = w.add("edittext", undefined, "", { multiline: true, name: "q" }); q.preferredSize = [224, 54];
-  var ask = w.add("button", undefined, "Ask", { name: "ask" });
+  var bring = w.add("group", undefined, { name: "bring" }); bring.alignChildren = ["left", "center"]; bring.spacing = 6;
+  var ask = bring.add("button", undefined, "Ask", { name: "ask" }), clip = bring.add("button", undefined, "Attach...", { name: "clip" }), paste = bring.add("button", undefined, "Paste", { name: "paste" });
+  var held = w.add("button", undefined, "", { name: "held" }), files = 0; held.visible = false; held.preferredSize = [224, 0]; held.helpTip = "Remove";
   var mark = w.add("button", undefined, "Highlight a part...", { name: "mark" }); mark.helpTip = "Drag a box around anything here to be told what it is, what it does and how to make it. Type a question first if you have one.";
+  clip.helpTip = "Pictures, videos or other files to go with your question."; paste.helpTip = "Attach the picture or file you copied.";
+  clip.onClick = function () { send({ op: "browse" }); }; paste.onClick = function () { send({ op: "paste" }); }; held.onClick = function () { send({ op: "detach" }); };
   var title = w.add("statictext", undefined, "", { multiline: true, name: "title" }), items = [], n = 0, busy = false, state = {};
   title.preferredSize = [224, 0];
   var list = w.add("group", undefined, { name: "list" }); list.orientation = "column"; list.alignChildren = ["fill", "top"]; list.spacing = 4; list.margins = 0;
@@ -33,7 +37,7 @@
     return out;
   }
   function send(m) { m.n = ++n; out.text = JSON.stringify(m); }
-  ask.onClick = function () { if (busy) send({ op: "stop" }); else if (q.text) { send({ op: "ask", text: q.text }); q.text = ""; } };
+  ask.onClick = function () { if (busy) send({ op: "stop" }); else if (q.text || files) { send({ op: "ask", text: q.text }); q.text = ""; } };
   mark.onClick = function () { if (!busy) { send({ op: "point", text: q.text }); q.text = ""; } };
   fresh.onClick = function () { send({ op: "new" }); }; voice.onClick = function () { send({ op: "voice" }); }; signin.onClick = function () { send({ op: "signin" }); };
   inn.onChange = inn.onChanging = function () {
@@ -45,6 +49,7 @@
       if (t) { c.text.text = say.join("\n"); c.box.value = t.v; }
     }
     for (var a in agents) agents[a].value = a === s.agent; human.value = s.mode !== "slop"; slop.value = s.mode === "slop"; busy = s.busy; ask.text = busy ? "Stop" : "Ask"; mark.enabled = !busy; voice.text = s.voice ? "Voice on" : "Voice off";
+    files = s.files.length; held.visible = !!files; held.text = files ? "x   " + s.files[0].slice(0, 24) + (files > 1 ? "  and " + (files - 1) + " more" : "") : ""; held.preferredSize = [224, files ? 25 : 0];
     signin.visible = !!s.signin; if (s.signin) signin.text = s.signin; signin.preferredSize = [224, s.signin ? 25 : 0]; w.layout.layout(true);
   };
   if (w instanceof Window) { w.center(); w.show(); } else w.layout.layout(true);

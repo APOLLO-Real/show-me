@@ -51,6 +51,11 @@ next one. Apps that do not tell what was done in them (PdfCraft) go one step at 
 comes next, says "I'll meet you in Blender once you've got the window in focus", and the chat over there
 carries on by itself when that window is in front. It does not move your windows.
 
+**Attach pictures, videos and files.** Press Attach, paste a copied picture, or drop files on the chat (not in Blender's and
+EffectCraft's own panels; use their Attach and Paste buttons). Up to six files go with one question. From a video the agent sees a few moments, which needs
+ffmpeg; of a sound or project file it only gets the name and place, so that it can use the file in your project. A
+pasted picture is saved in `Documents/Show Me/Pasted`.
+
 **Highlight a part.** The button under the chat lets you drag a box over anything in the app and ask what it
 is, what it does and how to make it. Copy a picture anywhere and ask "how was this made?" to have it read.
 
@@ -58,7 +63,7 @@ is, what it does and how to make it. Copy a picture anywhere and ask "how was th
 or draw an example itself, and take it apart next to your work. It never goes into your own document. In
 Blender, VectorCraft, PhotoCraft and EffectCraft it opens by itself; elsewhere it is only saved. Files and
 their credits (`Credits.txt`) are in `Documents/Show Me/Examples`. Only the search words are sent to those
-sites, and the same goes for a web search. What you type, highlight or copy to ask about goes to the agent you picked.
+sites, and the same goes for a web search. What you type, highlight, attach or copy to ask about goes to the agent you picked.
 
 **What it remembers.** `known.log` holds names of actions you did yourself and things you were shown,
 never the contents of a project; the steps of the last explanations are kept too, so you can ask for them again. After three times on your own it stops giving tips on that. Say

@@ -10,10 +10,11 @@ from talk import NAMES
 def rgb(h): return int(h[4:6] + h[2:4] + h[:2], 16)
 GROUND, TEXT, FAINT, LIME, FIELD, KEY = "11141b", "f1f0ea", "aeb4bf", "ccff33", "1f2430", "262b36"
 class NMHDR(C.Structure): _fields_ = [("h", W.HWND), ("id", C.c_size_t), ("code", W.UINT)]
-class FILTER(C.Structure): _fields_ = [("head", NMHDR), ("msg", W.UINT), ("w", W.WPARAM), ("l", W.LPARAM)]
+class FILTER(C.Structure): _pack_ = 4; _fields_ = [("head", NMHDR), ("msg", W.UINT), ("w", W.WPARAM), ("l", W.LPARAM)]  # richedit.h packs this one
 class SETTEXT(C.Structure): _fields_ = [("flags", W.DWORD), ("page", W.UINT)]
 class DRAW(C.Structure): _fields_ = [("type", W.UINT), ("id", W.UINT), ("item", W.UINT), ("act", W.UINT), ("state", W.UINT), ("h", W.HWND), ("dc", P), ("rc", W.RECT), ("data", C.c_size_t)]
 class MONITOR(C.Structure): _fields_ = [("size", W.DWORD), ("all", W.RECT), ("work", W.RECT), ("flags", W.DWORD)]
+shell = C.WinDLL("shell32"); win.sig(shell, "DragAcceptFiles", None, W.HWND, W.BOOL); win.sig(shell, "DragQueryFileW", W.UINT, P, W.UINT, P, W.UINT); win.sig(shell, "DragFinish", None, P); win.sig(user, "IsClipboardFormatAvailable", W.BOOL, W.UINT)
 win.sig(user, "MonitorFromWindow", P, W.HWND, W.DWORD); win.sig(user, "GetMonitorInfoW", W.BOOL, P, P)
 
 def area(hwnd=None):
@@ -43,9 +44,10 @@ class View:
         self.h = winui.window("show-me-chat", self.proc, 0x82000000, 0x80, title="Show Me", brush=self.brush)  # a popup, not on the task bar
         def child(cls, style, id, text=""): return user.CreateWindowExW(0, cls, text, 0x50000000 | style, 0, 0, 1, 1, self.h, P(id), None, None)
         self.log = child("RICHEDIT50W", 0x00200004 | 0x0800 | 0x0100, 1); self.entry = child("RICHEDIT50W", 0x00010004 | 0x0040, 2, "")
-        self.b = {n: child("BUTTON", 0x0001000B, 10 + i, t) for i, (n, t) in enumerate((("new", "New"), ("voice", "Voice on"), ("close", "Close"), ("go", "Ask"), ("signin", "Sign in"), ("human", "Human mode"), ("slop", "Slop mode"), ("mark", "Highlight a part…"), *((a.key, a.name) for a in AGENTS.values())))}; self.names = {10 + i: n for i, n in enumerate(self.b)}
+        self.b = {n: child("BUTTON", 0x0001000B, 10 + i, t) for i, (n, t) in enumerate((("new", "New"), ("voice", "Voice on"), ("close", "Close"), ("go", "Ask"), ("signin", "Sign in"), ("human", "Human mode"), ("slop", "Slop mode"), ("mark", "Highlight a part…"), ("browse", "Attach…"), ("detach", ""), *((a.key, a.name) for a in AGENTS.values())))}; self.names = {10 + i: n for i, n in enumerate(self.b)}
         for h, c in ((self.log, GROUND), (self.entry, FIELD)): self.msg(h, 0x0443, 0, rgb(c))
         self.msg(self.log, 0x0445, 0, 0x00020000); self.msg(self.entry, 0x0445, 0, 0x00010001); every(150, self.keep_near)
+        ole = C.WinDLL("ole32"); [ole.RevokeDragDrop(W.HWND(h)) for h in (self.log, self.entry)]; shell.DragAcceptFiles(self.h, True)  # the whole panel takes files
         self.fonts()
 
     def msg(self, h, m, w=0, l=0): return user.SendMessageW(h, m, w, l)
@@ -61,7 +63,7 @@ class View:
     def send(self):
         if self.talk.busy: return self.talk.do("stop")
         t = self.words()
-        if t.strip(): self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("ask", text=t)
+        if t.strip() or self.talk.files: self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("ask", text=t)
     def point(self):
         if self.talk.busy: return
         t = self.words(); self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("point", text=t)
@@ -76,33 +78,43 @@ class View:
             if n.head.h == self.entry and n.msg == 0x100 and n.w == 13 and not user.GetAsyncKeyState(0x10) & 0x8000:
                 if not self.talk.busy: later(self.send)
                 return 1
+            if n.head.h == self.entry and n.msg == 0x100 and n.w == 0x56 and user.GetKeyState(0x11) & 0x8000 and not user.GetKeyState(0x12) & 0x8000:
+                has = user.IsClipboardFormatAvailable  # copied files, or a picture without words, become an attachment
+                if has(15) or (has(8) or has(17)) and not has(13): later(self.talk.do, "paste"); return 1
             if n.msg == 0x100 and n.w == 27: later(self.away); return 1
             if n.head.h == self.log and n.msg == 0x202:
                 at = W.POINT(C.c_short(n.l & 0xFFFF).value, C.c_short(n.l >> 16 & 0xFFFF).value); i = self.msg(self.log, 0x00D7, 0, C.addressof(at))
                 for a, b, entry, item in self.rows:
                     if a <= i < b: later(self.talk.tick, item, entry); break
             return 0
+        if m == 0x233:
+            got = []
+            for i in range(shell.DragQueryFileW(P(w), 0xFFFFFFFF, None, 0)): b = C.create_unicode_buffer(1024); shell.DragQueryFileW(P(w), i, C.addressof(b), 1024); got.append(b.value)
+            shell.DragFinish(P(w)); later(self.talk.do, "attach", files=got); return 0
         if m == 0x10: later(self.away); return 0
         if m == 0x14:
             r = W.RECT(); user.GetClientRect(h, C.byref(r)); user.FillRect(P(w), C.byref(r), P(self.brush)); return 1
         if m == 0x05 and l and hasattr(self, "b"): self.lay(l & 0xFFFF, l >> 16 & 0xFFFF)
 
+    def held(self, t):
+        names = [f["name"] for f in t.files]; n = names[0] if names else ""; n = n if len(n) < 27 else n[:14] + "…" + n[-11:]
+        return "×  " + n + (f"  and {len(names) - 1} more" if len(names) > 1 else "") if names else ""
     def paint_button(self, d):
         n = self.names[d.id]; main = n in ("go", "signin"); chosen = n == server.prefs()["mode"] or bool(self.talk) and n == self.talk.kind.key; down = d.state & 1; dead = n == "go" and not self.talk
-        user.FillRect(P(d.dc), C.byref(d.rc), P(self.brush)); col = LIME if main else "3a4150" if chosen else KEY if down or d.state & 0x10 else GROUND
+        user.FillRect(P(d.dc), C.byref(d.rc), P(self.brush)); col = LIME if main else "3a4150" if chosen else KEY if down or d.state & 0x10 or n in ("detach", "mark", "browse") else GROUND
         b = gdi.CreateSolidBrush(rgb("dcff70" if main and (down or d.state & 0x10) else col)); old = gdi.SelectObject(P(d.dc), P(b)); pen = gdi.SelectObject(P(d.dc), P(gdi.GetStockObject(8)))
         r = d.rc; q = round(14 * self.k); gdi.RoundRect(P(d.dc), r.left, r.top, r.right + 1, r.bottom + 1, q, q); gdi.SelectObject(P(d.dc), P(old)); gdi.DeleteObject(P(b)); gdi.SelectObject(P(d.dc), P(pen))
-        t = C.create_unicode_buffer(64); user.GetWindowTextW(d.h, t, 64); f = gdi.SelectObject(P(d.dc), P(self.fb if main or chosen else self.f)); gdi.SetBkMode(P(d.dc), 1); gdi.SetTextColor(P(d.dc), rgb(GROUND if main else LIME if chosen else FAINT)); user.DrawTextW(P(d.dc), t.value, -1, C.byref(r), 0x25); gdi.SelectObject(P(d.dc), P(f))
+        t = C.create_unicode_buffer(64); user.GetWindowTextW(d.h, t, 64); f = gdi.SelectObject(P(d.dc), P(self.fb if main or chosen else self.f)); gdi.SetBkMode(P(d.dc), 1); gdi.SetTextColor(P(d.dc), rgb(GROUND if main else LIME if chosen else FAINT)); user.DrawTextW(P(d.dc), t.value, -1, C.byref(r), 0x825); gdi.SelectObject(P(d.dc), P(f))
 
     def lay(self, w, h):
-        k = self.k; z = lambda c, x, y, a, b: user.SetWindowPos(c, None, round(x), round(y), round(a), round(b), 0x14); sign = bool(self.talk and self.talk.signin); foot = 118 * k; extra = 42 * k if sign else 0
+        k = self.k; z = lambda c, x, y, a, b: user.SetWindowPos(c, None, round(x), round(y), round(a), round(b), 0x14); sign = bool(self.talk and self.talk.signin); foot = 118 * k; held = 38 * k if self.talk and self.talk.files else 0; extra = held + (42 * k if sign else 0)
         x = w - 8 * k
         for n, wide in (("close", 50), ("voice", 72), ("new", 46)): x -= wide * k; z(self.b[n], x, 6 * k, wide * k, 28 * k)
         half = (w - 24 * k) / 2; z(self.b["human"], 12 * k, 38 * k, half, 30 * k); z(self.b["slop"], 12 * k + half, 38 * k, half, 30 * k)
         third = (w - 24 * k) / 3
         for i, a in enumerate(AGENTS): z(self.b[a], 12 * k + i * third, 72 * k, third, 30 * k)
         user.ShowWindow(self.b["mark"], 0 if self.talk and self.talk.app == START else 5)
-        z(self.log, 12 * k, 110 * k, w - 14 * k, h - 110 * k - foot - extra - 12 * k); z(self.b["mark"], 12 * k, h - foot - 4 * k, 140 * k, 32 * k); z(self.entry, 12 * k, h - 82 * k, w - 24 * k - 62 * k, 70 * k); z(self.b["go"], w - 68 * k, h - 12 * k - 34 * k, 56 * k, 34 * k)
+        z(self.log, 12 * k, 110 * k, w - 14 * k, h - 110 * k - foot - extra - 12 * k); z(self.b["mark"], 12 * k, h - foot - 4 * k, 140 * k, 32 * k); z(self.b["browse"], (12 if self.talk and self.talk.app == START else 158) * k, h - foot - 4 * k, 84 * k, 32 * k); z(self.b["detach"], 12 * k, h - foot - 38 * k, w - 24 * k, 30 * k); user.ShowWindow(self.b["detach"], 5 if held else 0); z(self.entry, 12 * k, h - 82 * k, w - 24 * k - 62 * k, 70 * k); z(self.b["go"], w - 68 * k, h - 12 * k - 34 * k, 56 * k, 34 * k)
         z(self.b["signin"], 12 * k, h - foot - extra - 4 * k, 150 * k, 32 * k); user.ShowWindow(self.b["signin"], 5 if sign else 0)
 
     # ---- what it shows
@@ -111,7 +123,7 @@ class View:
         r.put(NAMES[t.app] + "\n\n", 2, 13)
         if not t.log: r.put(t.hello, 2)
         for n, (kind, what) in enumerate(t.log):
-            if kind == "me": r.put("You  ", 2, 12); r.put(what, on=5)
+            if kind == "me": r.put("You  ", 2, 12); [(i and r.put("▣", on=5, font=1), r.put(x, on=5)) for i, x in enumerate(what.split("▣"))]
             elif kind == "claude": r.rich(what)
             else:
                 r.put(what.get("title", "") + "\n", 3, 16, True); r.put("What you do. Click a line to tick it.", 2, 12)
@@ -121,7 +133,7 @@ class View:
         if t.partial.strip(): r.rich(t.partial); r.put("\n\n", size=9)
         if t.status: r.put(t.status, 2, 13)
         b = r.text().encode("ascii"); s = SETTEXT(0, 0); self.msg(self.log, 0x0461, C.addressof(s), C.cast(C.c_char_p(b), P).value); self.msg(self.log, 0x0115, 7, 0)
-        for n, text in (("voice", "Voice on" if server.prefs()["speak"] else "Voice off"), ("go", "Stop" if t.busy else "Ask"), ("signin", t.sign_label)):
+        for n, text in (("voice", "Voice on" if server.prefs()["speak"] else "Voice off"), ("go", "Stop" if t.busy else "Ask"), ("signin", t.sign_label), ("detach", self.held(t))):
             w = C.create_unicode_buffer(64); user.GetWindowTextW(self.b[n], w, 64)
             if w.value != text: new = C.create_unicode_buffer(text); self.msg(self.b[n], 0x0C, 0, C.addressof(new)); user.InvalidateRect(self.b[n], None, True)
         for n in ("human", "slop", *AGENTS): user.InvalidateRect(self.b[n], None, True)

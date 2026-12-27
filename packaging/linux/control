@@ -1,9 +1,10 @@
 Package: show-me
-Version: 1.4.0
+Version: 1.5.0
 Architecture: amd64
 Maintainer: Show Me <show-me@localhost>
 Installed-Size: 292368
 Depends: python3 (>= 3.12), python3 (<< 3.13), python3-gi, python3-gi-cairo, python3-cairo, python3-xlib, python3-pyatspi, gir1.2-gtk-3.0, at-spi2-core, wmctrl, pulseaudio-utils
+Recommends: ffmpeg
 Section: graphics
 Priority: optional
 Description: Ask how, inside Blender and the ArtCraft apps, and be shown

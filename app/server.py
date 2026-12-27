@@ -21,7 +21,7 @@ CHAT = int(os.environ.get("SHOW_ME_CHAT_PID", "0"))
 IDLE = 180  # seconds after which the drawing layer and the voice leave memory
 
 import demo, examples, handover, learn
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 known = learn.Memory(DATA)
 KEY = os.path.join(DATA, "photocraft.key")  # PhotoCraft only answers those who hold its key
 
