@@ -42,6 +42,9 @@ it is made for you. Outside these chats, for example when Claude Code uses the t
 **Where the chat is.** Blender: the Show Me tab in the sidebar (N). EffectCraft: a docked panel, when
 the app was opened by Show Me. Other apps: a strip beside the window, which makes room for it.
 The shortcut (Ctrl+Alt+C) opens it in whichever app is in front.
+Each app has its own chat, which moves, hides and closes with that app's window. It comes by itself when an agent opens the
+app, when you open the app from the launcher with the chat beside it, and when you left it open the last time. Once you
+close a chat, it stays closed until you ask for it or an agent opens that app for you.
 
 **Your turn.** After the demo the list in the chat is yours to do, in your own document. Show Me reads the
 app's own undo list and the settings of your shapes, writes down what you do under the list, and ticks an item

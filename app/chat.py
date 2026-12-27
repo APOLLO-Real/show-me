@@ -21,37 +21,74 @@ DOOR = os.path.join(RUN, "chat.json")
 
 # ---------------------------------------------------------------- beside the other apps
 class Dock:
-    """Stands the chat next to the app's window. The app is made narrower if there is no room, and put back after."""
-    def __init__(self, main):
-        self.main = main; self.view = ui.View(self.away); self.talk = self.drawn = self.was = self.xid = self.at = None; self.on = False
-        ui.every(120, self.draw_new); ui.every(300, self.follow)
+    """The chat of one app, standing next to its window. Each app has its own, so going from one to the other moves nothing.
+    The app is made narrower once if there is no room, and put back when the chat is closed."""
+    def __init__(self, main, app):
+        self.main = main; self.app = app; self.talk = main.talk(app); self.view = ui.View(lambda: self.away(True)); self.drawn = self.was = self.xid = self.at = None; self.on = self.hid = False; self.made = 0
 
     def draw_new(self):
         t = self.talk
-        if self.on and t and (t, t.rev) != self.drawn: self.view.draw(t); self.drawn = (t, t.rev)
+        if self.on and (t, t.rev) != self.drawn: self.view.draw(t); self.drawn = (t, t.rev)
 
-    def beside(self, app):
-        self.away(); self.talk = self.main.talk(app); s = server.screen; w = s.find(app); self.xid = w and w[0]; ax, ay, aw, ah = ui.area(self.xid)
-        if w:
-            big, (x, y, ww, h) = s.state(self.xid)
-            if big or x + ww > ax + aw - WIDE:
-                nw = min(ww, aw - WIDE); nx = max(ax, min(x, ax + aw - WIDE - nw)); ny = max(ay, y); self.was = (self.xid, big, [x, y, ww, h])
-                if big: s.maximise(self.xid, False)
-                s.place(self.xid, nx, ny, nw, min(h, ay + ah - ny))
-        self.at = self.drawn = None; self.on = True; self.draw_new(); self.follow(); self.view.open(self.xid); self.at = None; self.follow()
+    def open(self, focus=True):
+        """focus: they asked for it. Otherwise it comes with the app and leaves the keyboard there."""
+        if self.on: return self.view.open(self.xid, focus)
+        w = server.screen.find(self.app); self.xid = w and w[0]; self.at = self.drawn = None; self.on = True; self.hid = False; self.main.remember(self.app, True)
+        if w: self.make_room(); self.main.watch.add(self.xid)
+        self.draw_new(); self.follow(); asked = time.time()
+        def show():  # with its words in it, and not before the app has made room: never on top of the app
+            if not self.on: return False
+            if w and time.time() - asked < 0.3:
+                try: x, _, ww, _ = server.screen.state(self.xid)[1]
+                except Exception: return False  # closed in the meantime
+                if x + ww > self.at[0] + 4: return
+            self.follow(); self.view.open(self.xid, focus); self.view.put(*self.at); return False
+        if show() is not False: ui.every(15, show)
+
+    def make_room(self):
+        s = server.screen; s.full(self.xid, True); big, (x, y, w, h) = s.state(self.xid); ax, ay, aw, ah = ui.area(self.xid)
+        if not big and x + w <= ax + aw - WIDE: return
+        nw = min(w, aw - WIDE); nx = max(ax, min(x, ax + aw - WIDE - nw)); ny = max(ay, y); box = [nx, ny, nw, min(h, ay + ah - ny)]
+        self.made = time.time(); self.was = (big, self.was[1] if big and self.was else [x, y, w, h], box)
+        if big: s.maximise(self.xid, False)
+        s.place(self.xid, *box)
 
     def follow(self):
         if not self.on: return
-        w = server.screen.find(self.talk.app); ax, ay, aw, ah = ui.area(self.xid if w else None)
-        if self.xid and (not w or w[0] != self.xid): self.was = None; return self.away()  # the app was closed
-        if w: x, y, ww, h = server.screen.state(self.xid)[1]; y0 = max(ay, y); at = [min(x + ww, ax + aw - WIDE), y0, WIDE, max(320, min(y + h, ay + ah) - y0)]
-        else: at = [ax + aw - WIDE, ay, WIDE, ah]
+        if self.xid:
+            try: big, (x, y, ww, h) = server.screen.state(self.xid)
+            except Exception: big = ww = 0
+            if not ww: return self.gone()
+            if time.time() - self.made > 3 and server.screen.full(self.xid) != self.hid:  # the app fills the whole screen: out of its way until it is back
+                self.hid = not self.hid
+                if self.hid: self.view.close()
+                else: self.view.open(self.xid, False); self.at = None
+            if self.hid: return
+            ax, ay, aw, ah = ui.area(self.xid)
+            if big and time.time() - self.made > 0.5: self.make_room()  # they maximised it again: as big as can be, beside the chat
+            if self.was and time.time() - self.made < 3 and x + ww > sum(self.was[2][::2]) + 4:  # it is on its way there; some apps have to be told twice
+                if time.time() - self.made > 0.2: server.screen.place(self.xid, *self.was[2])
+                x, y, ww, h = self.was[2]
+            y0 = max(ay, y); at = [min(x + ww, ax + aw - WIDE), y0, WIDE, max(320, min(y + h, ay + ah) - y0)]
+        else: ax, ay, aw, ah = ui.area(None); at = [ax + aw - WIDE, ay, WIDE, ah]
         if at != self.at: self.at = at; self.view.put(*at)
 
-    def away(self):
+    def gone(self):
+        """That window was closed. The app may have another one, or come back with one."""
+        self.on = False; self.was = None; w = server.screen.find(self.app)
+        if w and w[0] != self.xid: return self.open(False)
+        self.view.close()
+
+    def away(self, asked=False):
         if not self.on: return
         self.on = False; self.view.close(); was, self.was = self.was, None
-        if was: server.screen.place(was[0], *was[2]); was[1] and server.screen.maximise(was[0], True)
+        if asked: self.main.remember(self.app, False)
+        if not was: return
+        big, old, box = was
+        try: at = server.screen.state(self.xid)[1]
+        except Exception: return
+        if any(abs(a - b) > 40 for a, b in zip(at, box)): return  # they have placed it themselves since
+        server.screen.place(self.xid, *old); big and server.screen.maximise(self.xid, True)
 
 # ---------------------------------------------------------------- inside EffectCraft
 class EffectPanel(threading.Thread):
@@ -133,6 +170,7 @@ class Door(threading.Thread):
                         if op == "quit": ui.later(ui.quit)
                         elif op == "shortcut": self.main.shortcut(m.get("app"))
                         elif op == "start": self.main.start()
+                        elif op == "opening": self.main.opening(m.get("app"))
                         elif op != "serve":
                             self.seen = time.time(); t = self.main.talk("blender"); rev = m.pop("rev", None)
                             if op != "state": t.do(op, **m)
@@ -141,34 +179,76 @@ class Door(threading.Thread):
                 ui.later(work); done.wait(2.5); c.sendall((json.dumps(out) + "\n").encode())
             except (OSError, ValueError, KeyError): pass
 
-def knock(op, **k):
-    """Tell the process that is already running; False when there is none."""
-    try:
-        with open(DOOR) as f: d = json.load(f)
-        with socket.create_connection(("127.0.0.1", d["port"]), 1) as c:
-            c.settimeout(4); c.sendall((json.dumps({"token": d["token"], "op": op, **k}) + "\n").encode()); return bool(c.makefile().readline())
-    except (OSError, ValueError, KeyError): return False
+def knock(op, **k): return handover.knock(RUN, op, **k)
 
 class Main:
-    def __init__(self): self.talks = {}; self.left = time.time(); self.dock = Dock(self); self.panel = EffectPanel(self); self.door = Door(self); self.met = None; self.tried = None; self.since = 0; ui.every(30000, self.tidy); ui.every(400, self.meet)
+    def __init__(self):
+        self.talks = {}; self.docks = {}; self.left = time.time(); self.panel = EffectPanel(self); self.door = Door(self); self.met = None; self.tried = None; self.since = 0
+        self.stale = False; self.watch = desk.Watch(self.moved); self.here = server.screen.there([*server.APPS, START]); self.coming = {}
+        ui.every(120, self.draw); ui.every(100 if os.name == "nt" else 1000, self.follow); ui.every(30000, self.tidy); ui.every(400, self.meet); ui.every(250, self.arrive)
     def talk(self, app):
         if app not in self.talks: self.talks[app] = Talk(app, ui)
         return self.talks[app]
+    def dock(self, app):
+        if app not in self.docks: self.docks[app] = Dock(self, app)
+        return self.docks[app]
+    def beside(self, app): return app in self.docks and self.docks[app].on
+    def draw(self):
+        for d in list(self.docks.values()): d.draw_new()
+    def follow(self):
+        self.stale = False
+        for d in list(self.docks.values()): d.follow()
+    def moved(self):  # any thread
+        if not self.stale: self.stale = True; ui.later(self.follow)
 
-    def shortcut(self, app=None):
-        self.left = time.time()
-        if self.dock.on and self.dock.view.in_front(): return self.dock.away()
-        app = app or front()
+    def remember(self, app, on):
+        """Whether the chat of an app was left open: then it comes back with the app."""
+        p = server.prefs().get("chats") or {}
+        if app != START and p.get(app) is not on: server.set_pref("chats", {**p, app: on})
+
+    def ready(self, app):
+        if app == "blender": return server.bridge()
+        return not server.CRAFT[app][0] or server.listening(server.CRAFT[app][0])
+
+    def appear(self, app, focus=False):
+        """The chat of an app, wherever it lives: Blender's tab, EffectCraft's panel, or beside the window."""
         if app == "blender":  # its tab checks in every second or two; without the tab the chat stands beside the window
-            self.door.raise_tab += 1; asked = time.time(); tried = []
+            self.door.raise_tab += 1; asked = time.time(); tried = []; self.remember(app, True)
             if asked - self.door.seen < 4: return
             def there():
                 tried.append(1)
                 if self.door.seen > asked: return False
-                if len(tried) > 8: self.dock.beside("blender"); return False
+                if len(tried) > 8: self.dock("blender").open(focus); return False
             return ui.every(400, there)
-        if app == "effectcraft" and self.panel.open(): return
-        self.dock.beside(app or START)
+        if app == "effectcraft" and self.panel.open(): return self.remember(app, True)
+        self.dock(app).open(focus)
+
+    def opening(self, app):
+        """An agent is opening this app, or bringing it to the front: its chat comes too."""
+        self.left = time.time()
+        if app in NAMES and app != START: self.coming[app] = [time.time(), None]
+
+    def arrive(self):
+        """A window that has just come gets its chat: when an agent opened it, when it was started from the launcher with the chat beside it, or when its chat was open the last time. Never when they closed that chat, unless they ask."""
+        now = server.screen.there([*server.APPS, START]); new = [a for a in now if a not in self.here and a != START]; self.here = now
+        if new:
+            left = server.prefs().get("chats") or {}
+            for a in new:
+                if a not in self.coming and left.get(a, self.beside(START)): self.coming[a] = [time.time(), None]
+        for a, w in list(self.coming.items()):
+            if a not in now:
+                if time.time() - w[0] > 60: del self.coming[a]
+                continue
+            w[1] = w[1] or time.time()  # Blender and EffectCraft hold the chat themselves, once they answer
+            if a in ("blender", "effectcraft") and time.time() - w[1] < 10 and not self.ready(a): continue
+            del self.coming[a]
+            if not self.beside(a): self.appear(a)
+
+    def shortcut(self, app=None):
+        self.left = time.time()
+        for d in self.docks.values():
+            if d.on and d.view.in_front(): return d.away(True)
+        self.appear(app or front() or START, True)
 
     def start(self):
         """The launcher with the chat beside it. Without a launcher the chat stands alone."""
@@ -178,7 +258,7 @@ class Main:
             w = server.screen.find(START)
             if path and not w and time.time() < end: return
             if w: server.screen.front(w[0])
-            self.dock.beside(START); return False
+            self.dock(START).open(); return False
         ui.every(300, there)
 
     def meet(self):
@@ -189,17 +269,19 @@ class Main:
             return
         a, b = n["from"], n["app"]; t, u = self.talk(a), self.talk(b); w = server.screen.find(b); self.left = time.time()
         if t.busy: return
+        ours = self.beside(b) and self.docks[b].view.in_front(); inside = w and (ours or server.screen.active_pid() == w[1])
+        if self.met != (a, n["t"]) and not self.tried and inside: self.met = (a, n["t"]); self.since = 0  # they are there already
         if self.met != (a, n["t"]) and not self.tried:
             self.met = (a, n["t"]); self.since = 0
             t.keep("claude", f"I'll meet you in **{NAMES[b]}** once you've got the window in focus." if w else f"Open **{NAMES[b]}**, or say \"open it\" and I will. I'll meet you there once its window is in focus.")
             t.note(f"Waiting for you in {NAMES[b]}.")
-        if not w or server.screen.active_pid() != w[1]: self.since = 0; return
+        if not inside: self.since = 0; return
         self.since = self.since or time.time()  # a window can be there before the app answers
-        ready = server.bridge() if b == "blender" else server.listening(server.CRAFT[b][0]) if server.CRAFT[b][0] else True
+        ready = self.ready(b)
         if u.busy or time.time() - self.since < (0.8 if ready else 6): return
         if self.tried == (n["t"], u.kind.key): return  # it did not work with this agent; another one, or a sign-in, starts it again
         self.met = None; t.note("")
-        if not (self.dock.on and self.dock.talk is u): self.shortcut(b)
+        if not self.beside(b): self.appear(b, True)
         u.ask(handover.told(n), came=True)
         if u.busy: handover.clear(RUN); self.tried = None; u.note(f"Picking up from {NAMES[a]}…")
         else: self.tried = (n["t"], u.kind.key); u.note(f"{u.status}\nThen I'll carry on from {NAMES[a]}." if u.status else f"I could not carry on from {NAMES[a]} yet.")
@@ -209,11 +291,11 @@ class Main:
         server.known.tidy()
         for t in self.talks.values():
             if t.agent and not t.busy and time.time() - t.used > IDLE: t.close()
-        if self.dock.on or any(t.agent or t.busy for t in self.talks.values()) or self.panel.want.is_set() or time.time() - self.door.seen < 5: self.left = time.time()
+        if any(d.on for d in self.docks.values()) or any(t.agent or t.busy for t in self.talks.values()) or self.panel.want.is_set() or time.time() - self.door.seen < 5: self.left = time.time()
         elif time.time() - self.left > IDLE: ui.quit()
 
     def end(self):
-        self.dock.away()
+        for d in self.docks.values(): d.away()
         for t in self.talks.values(): t.close()
         try: os.remove(DOOR)
         except OSError: pass

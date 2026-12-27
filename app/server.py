@@ -22,7 +22,7 @@ CHAT = int(os.environ.get("SHOW_ME_CHAT_PID", "0"))
 IDLE = 180  # seconds after which the drawing layer and the voice leave memory
 
 import demo, examples, handover, learn, spots
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 known = learn.Memory(DATA)
 KEY = os.path.join(DATA, "photocraft.key")  # PhotoCraft only answers those who hold its key
 
@@ -349,6 +349,7 @@ def drives(app):
 
 def open_app(app, file=None):
     if screen.find(app):
+        if CHAT: handover.knock(RUN, "opening", app=app)
         ok = bridge() if app == "blender" else drives(app)
         screen.front(screen.find(app)[0])
         return f"{app} is already open." + ("" if ok else " It can be pointed at, but not driven" + (": it was open before this was installed; restarting it helps." if app == "blender" else ": it was not opened by show-me."))
@@ -364,11 +365,13 @@ def open_app(app, file=None):
         cmd.append(os.path.abspath(file))
     env = None if app == "blender" else keyed(app, True)
     if app == "photocraft": env.update(PHOTOCRAFT_AUTOMATION_READ_ROOT=shared(), PHOTOCRAFT_AUTOMATION_WRITE_ROOT=shared())
+    if CHAT: handover.knock(RUN, "opening", app=app)  # its chat comes with it
     subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, **desk.APART)
-    end = time.time() + 40
+    end = time.time() + 40; up = False
     while time.time() < end:
-        time.sleep(0.4)
-        if screen.find(app) and (bridge() if app == "blender" else not port or listening(port)): time.sleep(0.8); return f"{app} is open and can be " + ("driven." if app == "blender" or drives(app) else "pointed at, but not driven.")
+        time.sleep(0.2); w = screen.find(app)
+        if w and not up: up = True; screen.front(w[0])  # a new window may be left behind the one they are in
+        if w and (bridge() if app == "blender" else not port or listening(port)): time.sleep(0.8); return f"{app} is open and can be " + ("driven." if app == "blender" or drives(app) else "pointed at, but not driven.")
     return f"{app} was started, " + ("but its control port does not answer, so it can only be pointed at." if screen.find(app) else "but no window appeared within 40 seconds.")
 
 def look(app, region=None, names=True):
@@ -511,10 +514,11 @@ def switch_app(app, making="", next="", done="", file=None):
     if not making or not next: raise Oops("Say what they are making and what comes next there; the other chat knows nothing else.")
     if app not in installed(): raise Oops(f"{name} is not on this computer. Do it here, or use one of the apps listed.")
     if file and not os.path.isabs(file): raise Oops("Give the full path of the file.")
-    if not human():
-        if file and not os.path.isfile(file): raise Oops(f"There is no file {file} yet. Export it first.")
-        open_app(app)
+    if not human() and file and not os.path.isfile(file): raise Oops(f"There is no file {file} yet. Export it first.")
+    went = here == handover.START or not human()
+    if went: open_app(app)
     handover.write(RUN, {"from": here, "app": app, "making": making, "next": next, "done": done, "file": file})
+    if went: return f"{name} is open and in front, with the chat beside it. That chat has your note and carries on by itself. Stop here."
     return f"The panel now says that you will meet them in {name}, and waits for its window to be in front. The chat there carries on with your note. Stop here." + ("" if screen.find(app) else f" {name} is not open yet; the panel tells them to open it. If they ask you to, use open_app.")
 
 def picture(file=None, at=None):
@@ -992,7 +996,7 @@ GUIDE = """Show a person how to do something inside the project they have open, 
 - Short steps, two to six per call, then let them try. They can press Stop on the card.
 - Check commands and effect names in the app (run) instead of trusting memory, especially in the ArtCraft apps, whose names may differ from Adobe's."""
 
-DO = {"open_app": open_app, "switch_app": switch_app, "picture": picture, "settings": settings, "remember": remember} if os.environ.get("SHOW_ME_APP") == handover.START else {**({"switch_app": switch_app} if CHAT else {}), "open_app": open_app, "picture": picture, "example": example, "tick": tick, "tick": tick, "earlier": earlier, "look": look, "show": show, "run": run, "settings": settings, "remember": remember, "clear": clear}
+DO = {"switch_app": switch_app, "picture": picture, "settings": settings, "remember": remember} if os.environ.get("SHOW_ME_APP") == handover.START else {**({"switch_app": switch_app} if CHAT else {}), "open_app": open_app, "picture": picture, "example": example, "tick": tick, "tick": tick, "earlier": earlier, "look": look, "show": show, "run": run, "settings": settings, "remember": remember, "clear": clear}
 out = threading.Lock(); calls = {}
 
 def reply(i, **k):

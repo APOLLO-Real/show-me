@@ -1,5 +1,5 @@
 """What show-me needs from the desktop, on Linux with X11: windows, buttons, sound, where programs are."""
-import json, os, re, shutil, signal, subprocess, sys, threading
+import json, os, re, select, shutil, signal, subprocess, sys, threading
 from Xlib import X, display, protocol, error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,14 +96,57 @@ class Screen:
             big = any(self.d.intern_atom(f"_NET_WM_STATE_MAXIMIZED_{k}") in have for k in ("VERT", "HORZ"))
             self.edge = (l + r, top + b); return big, [-t.x - l, -t.y - top, g.width + l + r, g.height + top + b]
 
-    def place(self, xid, x, y, w, h):
-        self.state(xid); subprocess.run(["wmctrl", "-i", "-r", hex(xid), "-e", f"0,{x},{y},{w - self.edge[0]},{h - self.edge[1]}"])
+    def tell(self, xid, kind, *data):
+        w = self.d.create_resource_object("window", xid); ev = protocol.event.ClientMessage(window=w, client_type=self.d.intern_atom(kind), data=(32, [int(n) & 0xFFFFFFFF for n in (*data, 0, 0, 0, 0, 0)][:5]))
+        self.root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
 
-    def maximise(self, xid, on): subprocess.run(["wmctrl", "-i", "-r", hex(xid), "-b", ("add" if on else "remove") + ",maximized_vert,maximized_horz"])
+    def place(self, xid, x, y, w, h):
+        with self.lock: self.state(xid); self.tell(xid, "_NET_MOVERESIZE_WINDOW", 0x2F00, x, y, w - self.edge[0], h - self.edge[1]); self.d.flush()
+
+    def maximise(self, xid, on):
+        with self.lock: self.tell(xid, "_NET_WM_STATE", int(on), *(self.d.intern_atom(f"_NET_WM_STATE_MAXIMIZED_{k}") for k in ("VERT", "HORZ")), 2); self.d.flush()
+
+    def full(self, xid, off=False):
+        """Whether it fills the whole screen, with nothing beside it. off: end that."""
+        with self.lock:
+            on = self.d.intern_atom("_NET_WM_STATE_FULLSCREEN") in (self.prop(self.d.create_resource_object("window", xid), "_NET_WM_STATE") or [])
+            if on and off: self.tell(xid, "_NET_WM_STATE", 0, self.d.intern_atom("_NET_WM_STATE_FULLSCREEN"), 0, 2); self.d.flush()
+            return on
+
+    def there(self, names):
+        """The apps that have a window, found in one go: {app: pid}."""
+        out = {}
+        with self.lock:
+            for xid in self.prop(self.root, "_NET_CLIENT_LIST") or []:
+                w = self.d.create_resource_object("window", xid)
+                try: cls = " ".join(w.get_wm_class() or ()).lower()
+                except error.XError: continue
+                pid = (self.prop(w, "_NET_WM_PID") or [0])[0]
+                try: exe = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+                except OSError: exe = ""
+                out.update({a: pid for a in names if a == exe or re.search(rf"\b{a}\b", cls)})
+        return out
 
     def order(self):
         """Window ids, topmost last."""
         with self.lock: return list(self.prop(self.root, "_NET_CLIENT_LIST_STACKING") or [])
+
+class Watch(threading.Thread):
+    """Tells at once when one of the watched windows moves, changes size or goes, so that what stands beside it can keep up. Costs nothing while nothing happens."""
+    def __init__(self, tell):
+        super().__init__(daemon=True); self.tell = tell; self.new = []; self.r, self.w = os.pipe(); self.start()
+    def add(self, xid): self.new.append(xid); os.write(self.w, b".")
+    def run(self):
+        d = display.Display(); d.set_error_handler(lambda *_: None)
+        while True:
+            select.select([d.fileno(), self.r], [], []) if not d.pending_events() else None
+            if select.select([self.r], [], [], 0)[0]:
+                os.read(self.r, 99)
+                while self.new: d.create_resource_object("window", self.new.pop()).change_attributes(event_mask=X.StructureNotifyMask | X.PropertyChangeMask)
+                d.flush()
+            moved = False
+            while d.pending_events(): e = d.next_event(); moved |= e.type in (X.ConfigureNotify, X.DestroyNotify, X.UnmapNotify, X.MapNotify) or e.type == X.PropertyNotify and e.atom == d.intern_atom("_NET_WM_STATE")
+            if moved: self.tell()
 
 def buttons(xid, pid, box):
     """Named controls, their boxes counted from the window's corner."""

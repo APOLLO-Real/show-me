@@ -23,7 +23,9 @@ def after(ms, f):
 def later(f, *a, **k): after(0, lambda: f(*a, **k))
 def every(ms, f):
     def go():
-        if f() is not False: after(ms, go)
+        more = True
+        try: more = f() is not False
+        finally: more and after(ms, go)
     after(ms, go)
 def quit(): on[0] = False; user.PostThreadMessageW(me, 0, 0, 0)
 def run(problem=None):

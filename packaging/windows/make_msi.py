@@ -1,7 +1,7 @@
 """Builds the Windows installer with Python's own msilib. Run with Windows Python 3.12: make_msi.py TREE OUT.msi"""
 import sys, os, msilib
 from msilib import schema, sequence, CAB, Directory, Feature, add_data, add_tables, init_database, gen_uuid
-tree, out = map(os.path.abspath, sys.argv[1:3]); VERSION, UPGRADE = "1.7.0", "{6E4A0C52-8D0B-4C0E-9C1B-2F7C3B6A51D7}"
+tree, out = map(os.path.abspath, sys.argv[1:3]); VERSION, UPGRADE = "1.8.0", "{6E4A0C52-8D0B-4C0E-9C1B-2F7C3B6A51D7}"
 if os.path.exists(out): os.remove(out)
 # The old version goes first. Python's own order takes it away last, and the new Start menu entries, which have the same names, with it.
 sequence.InstallExecuteSequence[:] = [r for r in sequence.InstallExecuteSequence if r[0] != "RemoveExistingProducts"] + [("RemoveExistingProducts", None, 1450)]

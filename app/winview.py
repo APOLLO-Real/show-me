@@ -151,16 +151,20 @@ class View:
         self.lay(*self.size)
 
     # ---- what Dock asks for
-    def put(self, x, y, w, h): self.size = (w, h); user.SetWindowPos(self.h, None, x, y, w, h, 0x14); self.lay(w, h)
-    def open(self, xid):
+    def put(self, x, y, w, h):
+        new = self.size != (w, h); self.size = (w, h); user.SetWindowPos(self.h, None, x, y, w, h, 0x14)
+        if new: self.lay(w, h); user.RedrawWindow(self.h, None, None, 0x85)  # with everything in it
+    def open(self, xid, focus=True):
         self.host = xid
         try: k = max(1, user.GetDpiForWindow(W.HWND(xid or self.h)) / 96)
         except AttributeError: k = 1
         if k != self.k: self.k = k; self.fonts()
-        self.shown = True; user.ShowWindow(self.h, 5); user.SetForegroundWindow(self.h); user.SetFocus(self.entry)
+        self.shown = True; user.ShowWindow(self.h, 5 if focus else 8)
+        if focus: user.SetForegroundWindow(self.h); user.SetFocus(self.entry)
+        elif user.GetForegroundWindow() == xid: user.SetWindowPos(self.h, None, 0, 0, 0, 0, 0x13)
     def close(self):
-        self.shown = False; user.ShowWindow(self.h, 0)
-        if self.host and user.IsWindow(self.host): user.SetForegroundWindow(self.host)
+        mine = self.in_front(); self.shown = False; user.ShowWindow(self.h, 0)
+        if mine and self.host and user.IsWindow(self.host): user.SetForegroundWindow(self.host)
     def in_front(self): return user.GetForegroundWindow() == self.h
     def keep_near(self):
         """Come forward and go down together with the app."""

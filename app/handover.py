@@ -2,7 +2,7 @@
 that one app's chat leaves for the next. server.py writes the note, chat.py waits for the person
 to bring the other window to the front and lets the chat there carry on.
 """
-import json, os, re, time
+import json, os, re, socket, time
 
 FOR = {
     "blender": "3D: modelling, materials and shaders, lighting, 3D animation, simulation, rendering",
@@ -46,7 +46,7 @@ The chats of the apps do not know of each other. switch_app is what carries the 
 To go:
 1. Get what is needed out of this app as a file, if anything is, in the format that survives the trip (below), into the folder {folder} (to them it is "Documents > Show Me"; write it that way in steps and text). Human mode: point at the export menu and let them do it, telling them the format, the options that matter, the file name and that folder. Slop mode: export it yourself with run. If a file of that name is there already, take a new name.
 2. Call switch_app with what they are making, what is done, the next step there, and the file.
-3. The panel then says that you will meet them there once that window is in front, and waits. Stop there: add nothing, or one short sentence if they still have to save something. The chat in the other app starts by itself with your note. In human mode they open the app and go there themselves; open it with open_app only if they ask you to. In slop mode switch_app opens it and brings it to the front.
+3. The panel then says that you will meet them there once that window is in front, and waits. Stop there: add nothing, or one short sentence if they still have to save something. The chat in the other app starts by itself with your note. In human mode they open the app and go there themselves; open it with open_app only if they ask you to, and call switch_app too, or the chat there knows nothing of this. In slop mode switch_app opens it and brings it to the front.
 If they decide to stay, call switch_app with {app}: that calls it off.
 When a message says that they have just come from another app, do not greet or repeat what is known. Check that the file is there. Human mode: show them how to bring it in, then the next step. Slop mode: bring it in and finish the job.
 What passes between the apps, tested:
@@ -72,12 +72,20 @@ Ask a question first only if the answer changes which app it is (a still or some
 If they know other programs, use them ("like Photoshop"); otherwise do not, and use no terms they have not used without saying what they mean. If they attached a picture or video (it is in the message, with its path), or copied one (get it with picture), and ask what they need for something like it, say what kind of work it is, and go on as above. If nothing here fits the job well, say so honestly and name what would.
 Never list all the apps, unless they ask what everything is for; then one line each, grouped by what one makes.
 
-When they agree to go ("yes", "open it"): call open_app for that app, then switch_app with what they are making, every choice they have made, and the first step there. The chat inside that app then carries on by itself. Add one short sentence at most. If an app is not installed, tell them which card to look for, and that they can say so here once it is there.
+When they agree to go ("yes", "open it"): call switch_app for that app, with what they are making, every choice they have made, and the first step there. It opens the app with the chat in it, and that chat carries on by itself. Do the same each time they want to go to an app or back to one ("let's go on in PhotoCraft"), also if it is open already. Add one short sentence at most. If an app is not installed, tell them which card to look for, and that they can say so here once it is there.
 You cannot work in the apps from here, and never say that you did. Keep files that go from one app to the next in {folder} ("Documents > Show Me" to them).
 What passes between the apps, tested:
 {PASSES}
 
 The panel is narrow: plain short sentences, no headings, no tables, under about 110 words. Use WebSearch only when you are not sure of a fact; never put anything about the person into a search."""
+
+def knock(run, op, **k):
+    """Tell the process that has the chats; False when there is none."""
+    try:
+        with open(os.path.join(run, "chat.json")) as f: d = json.load(f)
+        with socket.create_connection(("127.0.0.1", d["port"]), 1) as c:
+            c.settimeout(4); c.sendall((json.dumps({"token": d["token"], "op": op, **k}) + "\n").encode()); return bool(c.makefile().readline())
+    except (OSError, ValueError, KeyError): return False
 
 def write(run, note):
     with open(os.open(os.path.join(run, NOTE + ".new"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf8") as f: json.dump({**note, "t": time.time()}, f)

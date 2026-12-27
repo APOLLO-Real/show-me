@@ -107,7 +107,8 @@ class Claude(Lines):
                 elif c["type"] == "tool_use": tell("tool", (c["name"].split("__")[-1], c["input"]))
         elif k == "result":
             t = str(m.get("result") or ""); bad = m.get("is_error") or "authenticate" in t[:60]
-            if bad and self.signed_out(t): tell("signin")
+            if bad and re.search(r"No conversation found|--resume", str(m.get("errors"))): tell("gone")  # Claude Code clears old conversations away after some weeks
+            elif bad and self.signed_out(t): tell("signin")
             else: tell("done", (t[:300] or "That did not work. Ask again.") if bad else "")
 
     def ended(self, err):

@@ -62,7 +62,7 @@ class Talk:
 
     def __init__(self, app, ui):
         Talk.all.append(self); self.app = app; self.ui = ui; self.agent = None; self.busy = False; self.used = time.time(); self.rev = 1; self.status = ""; self.partial = ""; self.on = []
-        self.need = ""; self.stamp = 0; self.stopping = False; self.who = None; self.files = []; self.held = None; self.queued = ""
+        self.need = ""; self.stamp = 0; self.stopping = False; self.who = None; self.files = []; self.held = None; self.queued = ""; self.lost = False; self.last = None
         self.turn = 0  # counts questions; what belongs to an earlier one must not go on
         self.took = 0  # counts drafts that were taken over, so that a panel clears its field only then
         self.file = os.path.join(CHATS, app + ".json"); self.now = os.path.join(RUN, app + ".now.json"); self.said = os.path.join(RUN, app + ".said.json")  # server.py reads the second while it shows
@@ -249,10 +249,10 @@ class Talk:
         except OSError: return False
 
     def send(self, text, came=False, pictures=(), about="", shown=""):
-        k = self.kind; before = ""
-        if self.kept.get("by", "claude") != k.key:  # another agent than last time: it knows nothing of what was said
+        k = self.kind; before = ""; self.last = (text, came, pictures, about)
+        if self.kept.get("by", "claude") != k.key or self.lost:  # another agent than last time, or its conversation is gone: it knows nothing of what was said
             said = [f"{'Person' if a == 'me' else 'Assistant'}: {w}" if a != "plan" else f"Steps shown: {w.get('title', '')}: {'; '.join(w.get('items', []))}" for a, w in self.log[-12:]]
-            before = "[Earlier in this chat, answered by another assistant:\n" + "\n".join(said)[-5000:] + "]" if said else ""; self.kept["by"] = k.key; self.session = None; self.close()
+            before = "[Earlier in this chat, answered by another assistant:\n" + "\n".join(said)[-5000:] + "]" if said else ""; self.kept["by"] = k.key; self.session = None; self.lost = False; self.close()
         if not came and shown is not None: self.keep("me", shown or ("▣ " if pictures else "") + text)
         self.turn += 1; self.new_try = True; mode = server.prefs()["mode"]
         with open(os.path.join(RUN, self.app + ".mode"), "w") as f: f.write(mode)  # server.py keeps to it until the next question
@@ -313,7 +313,8 @@ class Talk:
         elif kind == "done":
             if not a.running: self.agent = None
             self.finish("Stopped." if self.stopping else x)
-        elif kind == "gone": self.close(); self.session = None; self.save(); self.finish("The earlier conversation is gone, so this is a fresh start. Please ask again.")
+        elif kind == "gone":  # old conversations are cleared away after a while: begin a new one that is told what was said, with the same question
+            self.close(); self.session = None; self.save(); self.lost = True; text, came, pictures, about = self.last; self.busy = False; self.ui.later(lambda: self.busy or self.send(text, came, pictures, about, shown=None))
         elif kind == "signin": self.close(); self.need = "signin"; self.finish(a.sign_text)
         elif kind == "setup": self.need = x; self.finish(a.NEED[x][0])
 

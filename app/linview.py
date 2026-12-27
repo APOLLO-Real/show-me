@@ -1,5 +1,5 @@
 """The chat window and the main loop on Linux (GTK 3)."""
-import html, os, re, signal, time
+import html, os, re, signal, time, traceback
 import gi
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GdkX11", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Pango
@@ -146,10 +146,12 @@ class View(Gtk.Window):
 
     # what Dock asks for
     def put(self, x, y, w, h): self.move(x, y); self.resize(w, h)
-    def open(self, xid):
-        self.show(); w = self.get_window(); host = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), xid) if xid else None
+    def open(self, xid, focus=True):
+        """It belongs to the app's window: above it, away with it, back with it. Without focus the person stays in the app."""
+        self.realize(); w = self.get_window(); host = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), xid) if xid else None
         w.set_transient_for(host) if host else Gdk.property_delete(w, Gdk.Atom.intern("WM_TRANSIENT_FOR", False))  # no app open: a window of its own
-        w.focus(GdkX11.x11_get_server_time(w)); self.entry.grab_focus()
+        self.set_focus_on_map(focus); self.show()
+        if focus: w.focus(GdkX11.x11_get_server_time(w)); self.entry.grab_focus()
     def close(self): self.hide()
     def in_front(self): return self.is_active()
 
@@ -205,7 +207,11 @@ picks = []
 def pick(xid, done): picks[:] = [Pick(xid, done)]
 
 def later(f, *a, **k): GLib.idle_add(lambda: (f(*a, **k), False)[1])
-def every(ms, f): GLib.timeout_add(ms, lambda: f() is not False)
+def every(ms, f):
+    def go():
+        try: return f() is not False
+        except Exception: traceback.print_exc(); return True  # one bad moment must not stop it for good
+    GLib.timeout_add(ms, go)
 def run():
     c = Gtk.CssProvider(); c.load_from_data(CSS); Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), c, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, Gtk.main_quit); Gtk.main()

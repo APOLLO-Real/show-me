@@ -104,6 +104,30 @@ class Screen:
         o, v = self.slack(h); user.SetWindowPos(h, None, int(x - (v.left - o.left)), int(y - (v.top - o.top)), int(w + (o.right - o.left) - (v.right - v.left)), int(ht + (o.bottom - o.top) - (v.bottom - v.top)), 0x0014)
     def maximise(self, h, on): user.ShowWindow(h, 3 if on else 9)
     def order(self): return self.windows()[::-1]
+    def full(self, h, off=False):
+        """Whether it fills the whole screen, with nothing beside it. Making it smaller ends that."""
+        r = W.RECT(); user.GetWindowRect(h, C.byref(r)); m = (W.DWORD * 10)(40); user.GetMonitorInfoW(P(user.MonitorFromWindow(h, 2)), m); s = [C.c_int32(n).value for n in m[1:5]]
+        return not user.IsZoomed(h) and [r.left, r.top, r.right, r.bottom] == s
+
+    def there(self, names):
+        """The apps that have a window: {app: process}."""
+        out = {}
+        for h in self.windows():
+            pid = pid_of(h)
+            if pid not in self.names: self.names[pid] = os.path.basename(exe_of(pid)).lower().removesuffix(".exe").replace(" ", "-")
+            if self.names[pid] in names: out[self.names[pid]] = pid
+        return out
+
+HOOK = C.WINFUNCTYPE(None, W.HANDLE, W.DWORD, W.HWND, W.LONG, W.LONG, W.DWORD, W.DWORD)
+sig(user, "SetWinEventHook", W.HANDLE, W.DWORD, W.DWORD, P, HOOK, W.DWORD, W.DWORD, W.DWORD)
+class Watch:
+    """Tells at once when one of the watched windows moves or changes size, so that what stands beside it can keep up. To be used from the thread that has the windows."""
+    def __init__(self, tell): self.tell = tell; self.wins = set(); self.hooks = {}; self.f = HOOK(self.moved)
+    def add(self, h):
+        self.wins.add(h); pid = pid_of(h)
+        if pid not in self.hooks: self.hooks[pid] = user.SetWinEventHook(0x800B, 0x800B, None, self.f, pid, 0, 0)
+    def moved(self, hook, event, h, thing, child, thread, when):
+        if thing == 0 and h in self.wins: self.tell()
 
 ROLES = {50000: "push button", 50002: "check box", 50003: "combo box", 50004: "text", 50005: "link", 50007: "list item", 50011: "menu item", 50013: "radio button", 50015: "slider", 50016: "spin button", 50019: "page tab", 50020: "label", 50024: "tree item", 50032: "dialog"}
 def buttons(hwnd, pid, box):

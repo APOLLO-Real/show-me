@@ -159,12 +159,56 @@ class Conversation(Case):
         self.assertEqual((t.kind.key, draft, t.log), ("codex", "", [["me", "How do I mask this layer?"]]))
         self.assertEqual(p.seen, 2)
 
+    def test_15_old_conversation_gone(self):
+        t = self.t
+        t.kept = {"session": "1442dca6", "by": "claude", "log": [["me", "a pink box"], ["claude", "Press U."]]}
+        self.ui.later = lambda f, *a, **k: f(*a, **k)
+        t.ask("and now?")
+        a = agents.Claude.__new__(agents.Claude); a.chat = t; a.closed = False; t.agent = a; a.close = lambda: None
+        a.hear({"type": "result", "is_error": True, "errors": ["No conversation found with session ID: 1442dca6"]})
+        self.report("sent", t.sent, "session", t.session, "log", t.log)
+        self.assertEqual([q for q, _ in t.sent], ["and now?", "and now?"])
+        self.assertTrue(t.busy)
+        self.assertIsNone(t.session)
+        self.assertEqual([w for k, w in t.log if k == "me"], ["a pink box", "and now?"])
+
+    def arrivals(self, chats, **more):
+        """Main.arrive with a pretend desktop; gives the chats that were opened."""
+        m = object.__new__(chat.Main); m.talks = {}; m.docks = {}; m.coming = {}; m.here = {}; m.left = 0; out = []; have = {}
+        m.appear = lambda app, focus=False: out.append(app); m.beside = lambda app: app == handover.START and more.get("launcher", False); m.ready = lambda app: more.get("ready", True)
+        self.enterContext(patch.object(s, "screen", NS(there=lambda names: dict(have)))); self.enterContext(patch.object(s, "prefs", return_value={"chats": chats}))
+        return m, have, out
+
+    def test_16_agent_opens_app(self):
+        m, have, out = self.arrivals({"photocraft": False})
+        m.opening("photocraft"); m.arrive(); self.assertEqual(out, [])
+        have["photocraft"] = 7; m.arrive(); m.arrive(); self.assertEqual(out, ["photocraft"])
+
+    def test_16_person_opens_app(self):
+        m, have, out = self.arrivals({"photocraft": True, "vectorcraft": False})
+        have.update(photocraft=7, vectorcraft=8, deckcraft=9); m.arrive(); m.arrive(); self.assertEqual(out, ["photocraft"])
+
+    def test_16_from_the_launcher(self):
+        m, have, out = self.arrivals({"vectorcraft": False}, launcher=True)
+        have.update(vectorcraft=8, deckcraft=9); m.arrive(); self.assertEqual(out, ["deckcraft"])
+
+    def test_16_blender_not_ready(self):
+        m, have, out = self.arrivals({}, ready=False)
+        m.opening("blender"); have["blender"] = 5; m.arrive(); self.assertEqual(out, [])
+        m.ready = lambda app: True; m.arrive(); self.assertEqual(out, ["blender"])
+
+    def test_17_launcher_has_one_way(self):
+        """Its agent cannot open an app without handing the work over."""
+        env = {**os.environ, "SHOW_ME_APP": handover.START}
+        r = subprocess.run([sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(APP)!r}); import server; print(sorted(server.DO))"], env=env, capture_output=True, text=True).stdout
+        self.assertIn("switch_app", r); self.assertNotIn("open_app", r)
+
     def test_14_handover(self):
         m = object.__new__(chat.Main)
         t = self.t
         m.talks = {t.app: t}
         m.met = m.tried = None
-        m.dock = NS(on=True, talk=t)
+        m.docks = {t.app: NS(on=True, view=NS(in_front=lambda: False))}
         with patch.dict(os.environ, SHOW_ME_APP="vectorcraft"), \
              patch.object(s, "installed", return_value=[t.app]), \
              patch.object(s, "RUN", str(self.work)), \
