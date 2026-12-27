@@ -11,7 +11,7 @@ The libraries and voices are not kept in the source.
 |---|---|
 | `DEBIAN/control` | `linux/control` |
 | `usr/lib/show-me/` | `app/` without the `win*.py` files, plus `lib/` (libraries) and `voices/` |
-| `usr/share/applications/`, `usr/share/icons/hicolor/256x256/apps/` | `linux/show-me.desktop`, `linux/show-me.png` |
+| `usr/share/applications/`, `usr/share/icons/hicolor/256x256/apps/` | `linux/show-me.desktop` and `linux/show-me-start.desktop`, `linux/show-me.png` |
 | `usr/share/doc/show-me/` | `README.md`, and `CREDITS.md` named `copyright` |
 
 **Windows (.msi).** Needs Python 3.12 for Windows (its `msilib` was removed in 3.13). Lay the files out like this and run `python windows/make_msi.py TREE OUT.msi`:
@@ -23,4 +23,4 @@ The libraries and voices are not kept in the source.
 | `lib/` | libraries |
 | top folder | `README.md`, `CREDITS.md` |
 
-The version number is in `linux/control` and `windows/make_msi.py`.
+The version number is in `app/server.py`, `linux/control` and `windows/make_msi.py`.

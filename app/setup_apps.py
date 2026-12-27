@@ -1,4 +1,4 @@
-"""Puts the Claude tab into the Blender versions that are there, and takes it out again.
+"""Puts the Show Me tab into the Blender versions that are there, and takes it out again.
 
 It goes into Blender's own startup folder for scripts, so no Blender setting is changed."""
 import ast, glob, json, os, shutil, subprocess
@@ -27,9 +27,10 @@ def remove():
         except OSError: pass
 
 WELCOME = ("Open Blender or an ArtCraft app and press Ctrl+Alt+C, then say what you want, in your own words.\n\n"
-           "It uses your own Claude subscription through Claude Code, made by Anthropic. If that is not on this computer yet, the chat has a button that leads to it.\n\n"
-           "At the top of the chat you pick: human mode shows you how and you make it, slop mode makes it for you.\n\n"
-           "If Blender is open now, restart it once to get its Claude tab.")
+           "Not sure which app you need? Choose \"Where do I start\" in the menu and say what you want to make.\n\n"
+           "Claude, Codex or OpenClaw answers: whichever you have, with your own account. You pick it at the top of the chat. If it is not on this computer yet, the chat has a button that leads to it.\n\n"
+           "There you also pick the mode: human mode shows you how and you make it, slop mode makes it for you.\n\n"
+           "If Blender is open now, restart it once to get its Show Me tab.")
 
 def shortcut():
     """Linux package only: gives Ctrl+Alt+C to the chat, once. True when it did. (On Windows the Start menu entry carries the key.)"""
@@ -43,6 +44,6 @@ def shortcut():
     try: have = ast.literal_eval(g("get", top, name).removeprefix("@as "))
     except Exception: return False
     at = path.format("show-me"); entry = "show-me" if "cinnamon" in d else at; k = f"{item}:{at}"
-    g("set", k, "name", "Ask Claude"); g("set", k, "command", cmd); g("set", k, "binding", f"['{key}']" if "cinnamon" in d else key)
+    g("set", k, "name", "Show Me"); g("set", k, "command", cmd); g("set", k, "binding", f"['{key}']" if "cinnamon" in d else key)
     if entry not in have: g("set", top, name, str([*have, entry]))
     open(mark, "w").close(); return True

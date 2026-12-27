@@ -4,6 +4,8 @@ import gi
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GdkX11", "3.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango
 import server
+from agents import AGENTS
+from handover import START
 from talk import NAMES
 
 CSS = b"""
@@ -47,14 +49,16 @@ def button(text, do, css=None):
 class View(Gtk.Window):
     """The chat as a window. Where it stands is Dock's business."""
     def __init__(self, away):
-        super().__init__(title="Ask Claude", decorated=False, default_width=340, default_height=600)
+        super().__init__(title="Show Me", decorated=False, default_width=340, default_height=600)
         self.away = away; self.talk = None; self.set_type_hint(Gdk.WindowTypeHint.UTILITY); self.set_skip_taskbar_hint(True)
         top = Gtk.Box(); top.get_style_context().add_class("top"); self.name = Gtk.Label(xalign=0); top.pack_start(self.name, True, True, 0)
         self.voice = button("Voice on", lambda: self.do("voice"))
         for b in (button("New", lambda: self.do("new")), self.voice, button("Close", self.away)): top.pack_start(b, False, False, 0)
         self.modes = {}; pick = Gtk.Box(homogeneous=True, margin=12, margin_top=4, margin_bottom=0); pick.get_style_context().add_class("modes")
-        for m, name, tip in (("human", "Human mode", "Claude shows you how. You make it and tune it."), ("slop", "Slop mode", "Claude makes it for you.")):
+        for m, name, tip in (("human", "Human mode", "You are shown how. You make it and tune it."), ("slop", "Slop mode", "It is made for you.")):
             b = self.modes[m] = button(name, lambda m=m: self.do("mode", mode=m)); b.set_tooltip_text(tip); pick.pack_start(b, True, True, 0)
+        self.agents = {}; who = Gtk.Box(homogeneous=True, margin=12, margin_top=4, margin_bottom=0); who.get_style_context().add_class("modes")
+        for a in AGENTS.values(): b = self.agents[a.key] = button(a.name, lambda a=a: self.do("agent", agent=a.key)); b.set_tooltip_text(f"{a.name} answers, from your own {a.name}."); who.pack_start(b, True, True, 0)
         self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14); self.live = label(); self.status = label(css="faint")
         self.signin = button("Sign in", lambda: self.do("signin"), "go"); self.signin.set_halign(Gtk.Align.START)
         self.logs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -64,10 +68,10 @@ class View(Gtk.Window):
         self.entry.get_accessible().set_name("Your question"); self.entry.get_buffer().connect("changed", lambda *_: self.ready())
         hold = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=110); hold.add(self.entry)
         self.go = button("Ask", self.send, "go"); self.go.set_valign(Gtk.Align.END)
-        self.mark = button("Highlight a part…", self.point, "mark"); self.mark.set_halign(Gtk.Align.START); self.mark.set_tooltip_text("Drag a box around anything in the app. Claude explains what it is, what it does and how to make it. Type a question first if you have one.")
+        self.mark = button("Highlight a part…", self.point, "mark"); self.mark.set_halign(Gtk.Align.START); self.mark.set_tooltip_text("Drag a box around anything in the app to be told what it is, what it does and how to make it. Type a question first if you have one.")
         row = Gtk.Box(spacing=8, margin=12, margin_top=4); row.get_style_context().add_class("ask"); row.pack_start(hold, True, True, 0); row.pack_start(self.go, False, False, 0)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        for w, grow in ((top, False), (pick, False), (self.scroll, True), (self.mark, False), (row, False)): col.pack_start(w, grow, grow, 0)
+        for w, grow in ((top, False), (pick, False), (who, False), (self.scroll, True), (self.mark, False), (row, False)): col.pack_start(w, grow, grow, 0)
         self.add(col); col.show_all(); self.connect("delete-event", lambda *_: self.away() or True)
         self.connect("key-press-event", lambda _, e: e.keyval == Gdk.KEY_Escape and (self.away() or True)); self.xid = None
 
@@ -101,7 +105,8 @@ class View(Gtk.Window):
             self.logs.pack_start(b, False, False, 0)
         self.logs.show_all(); self.live.set_markup(markup(t.partial)); self.live.set_visible(bool(t.partial.strip())); self.status.set_text(t.status); self.status.set_visible(bool(t.status))
         for m, b in self.modes.items(): (b.get_style_context().add_class if m == server.prefs()["mode"] else b.get_style_context().remove_class)("chosen")
-        self.signin.set_visible(t.signin); self.signin.set_label(t.sign_label); self.name.set_text(NAMES[t.app]); self.voice.set_label("Voice on" if server.prefs()["speak"] else "Voice off"); self.ready()
+        for a, b in self.agents.items(): (b.get_style_context().add_class if a == t.kind.key else b.get_style_context().remove_class)("chosen")
+        self.mark.set_visible(t.app != START); self.signin.set_visible(t.signin); self.signin.set_label(t.sign_label); self.name.set_text(NAMES[t.app]); self.voice.set_label("Voice on" if server.prefs()["speak"] else "Voice off"); self.ready()
         def down(): a = self.scroll.get_vadjustment(); a.set_value(a.get_upper())
         GLib.timeout_add(40, lambda: (down(), False)[1])
 
@@ -109,7 +114,8 @@ class View(Gtk.Window):
     def put(self, x, y, w, h): self.move(x, y); self.resize(w, h)
     def open(self, xid):
         self.show(); w = self.get_window(); host = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), xid) if xid else None
-        w.set_transient_for(host); w.focus(GdkX11.x11_get_server_time(w)); self.entry.grab_focus()
+        w.set_transient_for(host) if host else Gdk.property_delete(w, Gdk.Atom.intern("WM_TRANSIENT_FOR", False))  # no app open: a window of its own
+        w.focus(GdkX11.x11_get_server_time(w)); self.entry.grab_focus()
     def close(self): self.hide()
     def in_front(self): return self.is_active()
 

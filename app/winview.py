@@ -3,6 +3,8 @@ import ctypes as C, ctypes.wintypes as W, os, re
 import server, win, winui
 from win import P, user
 from winui import every, gdi, later, quit
+from agents import AGENTS
+from handover import START
 from talk import NAMES
 
 def rgb(h): return int(h[4:6] + h[2:4] + h[:2], 16)
@@ -38,10 +40,10 @@ class View:
     def __init__(self, away):
         self.away = away; self.talk = None; self.rows = []; self.shown = False; self.host = None; self.size = (340, 600); self.k = 1; self.hot = None
         C.WinDLL("msftedit.dll"); self.brush = gdi.CreateSolidBrush(rgb(GROUND))
-        self.h = winui.window("show-me-chat", self.proc, 0x82000000, 0x80, title="Ask Claude", brush=self.brush)  # a popup, not on the task bar
+        self.h = winui.window("show-me-chat", self.proc, 0x82000000, 0x80, title="Show Me", brush=self.brush)  # a popup, not on the task bar
         def child(cls, style, id, text=""): return user.CreateWindowExW(0, cls, text, 0x50000000 | style, 0, 0, 1, 1, self.h, P(id), None, None)
         self.log = child("RICHEDIT50W", 0x00200004 | 0x0800 | 0x0100, 1); self.entry = child("RICHEDIT50W", 0x00010004 | 0x0040, 2, "")
-        self.b = {n: child("BUTTON", 0x0001000B, 10 + i, t) for i, (n, t) in enumerate((("new", "New"), ("voice", "Voice on"), ("close", "Close"), ("go", "Ask"), ("signin", "Sign in"), ("human", "Human mode"), ("slop", "Slop mode"), ("mark", "Highlight a part…")))}; self.names = {10 + i: n for i, n in enumerate(self.b)}
+        self.b = {n: child("BUTTON", 0x0001000B, 10 + i, t) for i, (n, t) in enumerate((("new", "New"), ("voice", "Voice on"), ("close", "Close"), ("go", "Ask"), ("signin", "Sign in"), ("human", "Human mode"), ("slop", "Slop mode"), ("mark", "Highlight a part…"), *((a.key, a.name) for a in AGENTS.values())))}; self.names = {10 + i: n for i, n in enumerate(self.b)}
         for h, c in ((self.log, GROUND), (self.entry, FIELD)): self.msg(h, 0x0443, 0, rgb(c))
         self.msg(self.log, 0x0445, 0, 0x00020000); self.msg(self.entry, 0x0445, 0, 0x00010001); every(150, self.keep_near)
         self.fonts()
@@ -63,7 +65,7 @@ class View:
     def point(self):
         if self.talk.busy: return
         t = self.words(); self.msg(self.entry, 0x0C, 0, 0); self.colour(); self.talk.do("point", text=t)
-    def press(self, name): {"mark": self.point, "close": self.away, "go": self.send, "human": lambda: self.talk.do("mode", mode="human"), "slop": lambda: self.talk.do("mode", mode="slop")}.get(name, lambda: self.talk.do(name))()
+    def press(self, name): {"mark": self.point, "close": self.away, "go": self.send, "human": lambda: self.talk.do("mode", mode="human"), "slop": lambda: self.talk.do("mode", mode="slop"), **{a: lambda a=a: self.talk.do("agent", agent=a) for a in AGENTS}}.get(name, lambda: self.talk.do(name))()
 
     def proc(self, h, m, w, l):
         if m == 0x111 and (w >> 16) == 0 and (w & 0xFFFF) in self.names: later(self.press, self.names[w & 0xFFFF]); return 0
@@ -86,7 +88,7 @@ class View:
         if m == 0x05 and l and hasattr(self, "b"): self.lay(l & 0xFFFF, l >> 16 & 0xFFFF)
 
     def paint_button(self, d):
-        n = self.names[d.id]; main = n in ("go", "signin"); chosen = n == server.prefs()["mode"]; down = d.state & 1; dead = n == "go" and not self.talk
+        n = self.names[d.id]; main = n in ("go", "signin"); chosen = n == server.prefs()["mode"] or bool(self.talk) and n == self.talk.kind.key; down = d.state & 1; dead = n == "go" and not self.talk
         user.FillRect(P(d.dc), C.byref(d.rc), P(self.brush)); col = LIME if main else "3a4150" if chosen else KEY if down or d.state & 0x10 else GROUND
         b = gdi.CreateSolidBrush(rgb("dcff70" if main and (down or d.state & 0x10) else col)); old = gdi.SelectObject(P(d.dc), P(b)); pen = gdi.SelectObject(P(d.dc), P(gdi.GetStockObject(8)))
         r = d.rc; q = round(14 * self.k); gdi.RoundRect(P(d.dc), r.left, r.top, r.right + 1, r.bottom + 1, q, q); gdi.SelectObject(P(d.dc), P(old)); gdi.DeleteObject(P(b)); gdi.SelectObject(P(d.dc), P(pen))
@@ -97,7 +99,10 @@ class View:
         x = w - 8 * k
         for n, wide in (("close", 50), ("voice", 72), ("new", 46)): x -= wide * k; z(self.b[n], x, 6 * k, wide * k, 28 * k)
         half = (w - 24 * k) / 2; z(self.b["human"], 12 * k, 38 * k, half, 30 * k); z(self.b["slop"], 12 * k + half, 38 * k, half, 30 * k)
-        z(self.log, 12 * k, 76 * k, w - 14 * k, h - 76 * k - foot - extra - 12 * k); z(self.b["mark"], 12 * k, h - foot - 4 * k, 140 * k, 32 * k); z(self.entry, 12 * k, h - 82 * k, w - 24 * k - 62 * k, 70 * k); z(self.b["go"], w - 68 * k, h - 12 * k - 34 * k, 56 * k, 34 * k)
+        third = (w - 24 * k) / 3
+        for i, a in enumerate(AGENTS): z(self.b[a], 12 * k + i * third, 72 * k, third, 30 * k)
+        user.ShowWindow(self.b["mark"], 0 if self.talk and self.talk.app == START else 5)
+        z(self.log, 12 * k, 110 * k, w - 14 * k, h - 110 * k - foot - extra - 12 * k); z(self.b["mark"], 12 * k, h - foot - 4 * k, 140 * k, 32 * k); z(self.entry, 12 * k, h - 82 * k, w - 24 * k - 62 * k, 70 * k); z(self.b["go"], w - 68 * k, h - 12 * k - 34 * k, 56 * k, 34 * k)
         z(self.b["signin"], 12 * k, h - foot - extra - 4 * k, 150 * k, 32 * k); user.ShowWindow(self.b["signin"], 5 if sign else 0)
 
     # ---- what it shows
@@ -119,7 +124,7 @@ class View:
         for n, text in (("voice", "Voice on" if server.prefs()["speak"] else "Voice off"), ("go", "Stop" if t.busy else "Ask"), ("signin", t.sign_label)):
             w = C.create_unicode_buffer(64); user.GetWindowTextW(self.b[n], w, 64)
             if w.value != text: new = C.create_unicode_buffer(text); self.msg(self.b[n], 0x0C, 0, C.addressof(new)); user.InvalidateRect(self.b[n], None, True)
-        for n in ("human", "slop"): user.InvalidateRect(self.b[n], None, True)
+        for n in ("human", "slop", *AGENTS): user.InvalidateRect(self.b[n], None, True)
         self.lay(*self.size)
 
     # ---- what Dock asks for

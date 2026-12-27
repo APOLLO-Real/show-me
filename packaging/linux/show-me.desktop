@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Ask Claude
+Name=Show Me
 Comment=Ask how to do something in Blender and the ArtCraft apps, and be shown
 Exec=/usr/bin/python3 /usr/lib/show-me/chat.py
 Icon=show-me
 Categories=Graphics;Education;
-Keywords=Show Me;Claude;Blender;ArtCraft;help;
+Keywords=Show Me;Ask Claude;Claude;Codex;OpenClaw;Blender;ArtCraft;help;

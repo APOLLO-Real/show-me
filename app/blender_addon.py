@@ -1,12 +1,13 @@
-bl_info = {"name": "Ask Claude", "author": "show-me", "version": (1, 0, 0), "blender": (4, 2, 0), "location": "Sidebar (N) > Claude", "category": "Interface",
+bl_info = {"name": "Show Me", "author": "show-me", "version": (1, 0, 0), "blender": (4, 2, 0), "location": "Sidebar (N) > Show Me", "category": "Interface",
            "description": "Ask how to do something and be shown in your own scene"}
 import contextlib, hmac, io, json, os, queue, secrets, socket, subprocess, sys, threading, time
 import blf, bpy
 
 WHERE = json.loads("""@WHERE@""")  # filled in when this file is put into Blender: how to start the chat, and its private folder
 DOOR, BRIDGE = os.path.join(WHERE["run"], "chat.json"), os.path.join(WHERE["run"], "blender.json")
-TAB = "Claude"
-S = {"rev": 0, "log": [], "partial": "", "on": [], "status": "", "busy": False, "signin": False, "voice": True, "mode": "human", "hello": "What do you want to do? Say it in your own words."}
+TAB = "Show Me"
+S = {"rev": 0, "log": [], "partial": "", "on": [], "status": "", "busy": False, "signin": False, "voice": True, "mode": "human", "agent": "claude", "hello": "What do you want to do? Say it in your own words."}
+NAME = {"claude": "Claude", "codex": "Codex", "openclaw": "OpenClaw"}
 raised, tries = None, 0
 
 def send(op, **k):
@@ -109,13 +110,13 @@ def ask(wm, _):
     if text: wm["show_me_question"] = ""; tell("ask", text=text)
 
 class SHOWME_OT_do(bpy.types.Operator):
-    bl_idname = "show_me.do"; bl_label = "Ask Claude"; bl_options = {"INTERNAL"}
-    op: bpy.props.StringProperty(); mode: bpy.props.StringProperty(); i: bpy.props.IntProperty(); entry: bpy.props.IntProperty()
+    bl_idname = "show_me.do"; bl_label = "Show Me"; bl_options = {"INTERNAL"}
+    op: bpy.props.StringProperty(); mode: bpy.props.StringProperty(); agent: bpy.props.StringProperty(); i: bpy.props.IntProperty(); entry: bpy.props.IntProperty()
     @classmethod
-    def description(cls, context, p): return "Drag a box around anything in Blender. Claude explains what it is, what it does and how to make it" if p.op == "point" else {"human": "Claude shows you how. You make it and tune it", "slop": "Claude makes it for you"}.get(p.mode, "Ask Claude")
+    def description(cls, context, p): return "Drag a box around anything in Blender to be told what it is, what it does and how to make it" if p.op == "point" else f"{NAME[p.agent]} answers, from your own {NAME[p.agent]}" if p.agent else {"human": "You are shown how. You make it and tune it", "slop": "It is made for you"}.get(p.mode, "Show Me")
     def execute(self, context):
         if self.op == "point": tell("point"); return {"FINISHED"}
-        send(self.op, **({"i": self.i, "entry": self.entry} if self.op == "tick" else {"mode": self.mode} if self.op == "mode" else {})); return {"FINISHED"}
+        send(self.op, **({"i": self.i, "entry": self.entry} if self.op == "tick" else {"mode": self.mode} if self.op == "mode" else {"agent": self.agent} if self.op == "agent" else {})); return {"FINISHED"}
 
 def wrap(text, wide, size):
     blf.size(0, size)
@@ -127,7 +128,7 @@ def wrap(text, wide, size):
         yield line
 
 class Tab:
-    bl_label = "Ask Claude"; bl_category = TAB; bl_region_type = "UI"
+    bl_label = "Show Me"; bl_category = TAB; bl_region_type = "UI"
     def draw(self, context):
         k = context.preferences.system.ui_scale; size = 11.5 * k; wide = context.region.width - 62 * k; col = self.layout.column(); wm = context.window_manager
         def text(where, s, room=0):
@@ -136,6 +137,8 @@ class Tab:
         row = col.row(align=True); row.operator("show_me.do", text="New").op = "new"; row.operator("show_me.do", text="Voice on" if S["voice"] else "Voice off").op = "voice"
         row = col.row(align=True)
         for m, name in (("human", "Human mode"), ("slop", "Slop mode")): o = row.operator("show_me.do", text=name, depress=S["mode"] == m); o.op = "mode"; o.mode = m
+        row = col.row(align=True)
+        for a, name in NAME.items(): o = row.operator("show_me.do", text=name, depress=S["agent"] == a); o.op = "agent"; o.agent = a
         col.separator()
         log = S["log"][-8:]; first = len(S["log"]) - len(log); last = max((n for n, (kind, _) in enumerate(S["log"]) if kind == "plan"), default=-1)
         if not log: text(col, S["hello"])

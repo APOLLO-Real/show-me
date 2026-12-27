@@ -1,22 +1,14 @@
-"""One app's conversation with Claude: a separate Claude session that has only the show-me tools.
+"""One app's conversation: a separate one for each app, that has only the show-me tools.
 
-Knows nothing about windows. The panels draw `log`, `partial`, `on` and `status`, and look at `rev`
-to see whether anything changed. Runs on the main loop (`ui`); only listen() is in a thread.
-
-Claude is reached by starting the person's own Claude Code, unchanged. Signing in happens in
-Claude Code itself; nothing here sees or keeps their account details.
+Knows nothing about windows, and nothing about which agent answers: that is agents.py. The panels draw
+`log`, `partial`, `on` and `status`, and look at `rev` to see whether anything changed. Runs on the main
+loop (`ui`).
 """
-import base64, json, os, re, shutil, subprocess, threading, time, webbrowser
-import handover, server
+import json, os, threading, time, webbrowser
+import agents, handover, server
 from server import DATA, RUN, desk
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 CHATS = os.environ.get("SHOW_ME_CHATS") or os.path.join(DATA, "chats"); os.makedirs(CHATS, mode=0o700, exist_ok=True)
-def claude():
-    """Where the person's own Claude Code is, or None."""
-    own = os.path.expanduser("~/.local/bin/claude" + (".exe" if os.name == "nt" else ""))
-    return os.environ.get("SHOW_ME_CLAUDE") or (own if os.path.exists(own) else shutil.which("claude"))
-
 from handover import NAMES
 DOING = {"look": "Looking at your project…", "show": "Showing you in the app…", "open_app": "Opening the app…", "picture": "Looking at your picture…", "example": "Finding an example…", "WebSearch": "Checking on the web…", "earlier": "Finding your earlier steps…", "switch_app": "Getting ready to switch apps…", "run": "Working in the app…"}
 
@@ -54,13 +46,13 @@ STEPS FROM BEFORE ("that glitch again", "what were the steps?"): the titles kept
 The panel is narrow: plain short sentences, no headings, no tables. A question that needs no showing gets a short answer in either mode."""
 
 class Talk:
-    all = []
+    all = []; folder = CHATS
     def everywhere(self):
         for t in Talk.all: t.rev += 1
 
     def __init__(self, app, ui):
-        Talk.all.append(self); self.app = app; self.ui = ui; self.missing = False; self.p = None; self.busy = False; self.used = time.time(); self.rev = 1; self.status = ""; self.partial = ""; self.on = []
-        self.signin = False; self.stamp = 0; self.n = 0; self.stopping = False
+        Talk.all.append(self); self.app = app; self.ui = ui; self.agent = None; self.busy = False; self.used = time.time(); self.rev = 1; self.status = ""; self.partial = ""; self.on = []
+        self.need = ""; self.stamp = 0; self.stopping = False; self.who = None
         self.file = os.path.join(CHATS, app + ".json"); self.now = os.path.join(RUN, app + ".now.json")
         try: self.kept = json.load(open(self.file, encoding="utf8"))
         except (OSError, ValueError): self.kept = {"session": None, "log": []}
@@ -68,14 +60,26 @@ class Talk:
     @property
     def log(self): return self.kept["log"]
     @property
+    def session(self): return self.kept.get("session")
+    @session.setter
+    def session(self, s): self.kept["session"] = s
+    @property
+    def kind(self):
+        """The agent that answers here: the class, from agents.py."""
+        self.who = agents.AGENTS[server.prefs().get("agent")] if server.prefs().get("agent") in agents.AGENTS else self.who or agents.AGENTS[agents.chosen()]; return self.who
+    @property
     def hello(self):
-        if server.prefs()["mode"] == "slop": return f"What should I make in {NAMES[self.app]}? Describe it and I'll do it in your project. Ctrl+Z undoes it."
+        slop = server.prefs()["mode"] == "slop"
+        if self.app == handover.START: return "New here? Tell me what you want to make: a logo, a short video, a 3D model, a song, anything. I'll tell you which app to start in and why, then open it for you. Not sure yet? Ask me for ideas."
+        if slop: return f"What should I make in {NAMES[self.app]}? Describe it and I'll do it in your project. Ctrl+Z undoes it."
         return f"What do you want to do in {NAMES[self.app]}? Say it in your own words. I'll demo it live, show what the controls change, then it's yours to make and tune. Saw something you like? Copy the picture and ask how it's made, or highlight any part of the app to learn about it."
     def state(self):
-        return {"rev": self.rev, "log": self.log, "partial": self.partial, "on": self.on, "status": self.status, "busy": self.busy, "signin": self.signin and self.sign_label, "hello": self.hello, "voice": server.prefs()["speak"], "mode": server.prefs()["mode"]}
+        return {"rev": self.rev, "log": self.log, "partial": self.partial, "on": self.on, "status": self.status, "busy": self.busy, "signin": self.signin and self.sign_label, "hello": self.hello, "voice": server.prefs()["speak"], "mode": server.prefs()["mode"], "agent": self.kind.key}
 
     @property
-    def sign_label(self): return "Get Claude Code" if self.missing else "Sign in"
+    def signin(self): return bool(self.need)
+    @property
+    def sign_label(self): return {"get": getattr(self.kind, "get", ""), "signin": "Sign in"}.get(self.need) or getattr(self.kind, "NEED", {}).get(self.need, ("", ""))[1]
     def note(self, t): self.status = t; self.rev += 1
     def save(self):
         self.rev += 1
@@ -89,35 +93,36 @@ class Talk:
     def do(self, op, **k):
         if op == "ask" and k.get("text", "").strip() and not self.busy: self.ask(k["text"].strip())
         elif op == "stop" and self.busy: self.stop()
-        elif op == "new": self.close(); self.call_off(); self.kept = {"session": None, "log": []}; self.signin = False; self.on = []; self.status = ""; self.save()
+        elif op == "new": self.close(); self.call_off(); self.kept = {"session": None, "log": []}; self.need = ""; self.on = []; self.status = ""; self.save()
         elif op == "point" and not self.busy: self.point(k.get("text", "").strip())
         elif op == "tick": self.tick(k["i"], k.get("entry"))
         elif op == "voice": server.settings(speak=not server.prefs()["speak"]); self.everywhere()
         elif op == "mode": server.set_mode(k.get("mode")); self.everywhere()
-        elif op == "signin" and self.missing: webbrowser.open("https://code.claude.com/docs/en/setup"); self.note("When Claude Code is installed, ask again.")
-        elif op == "signin":
-            if desk.terminal([claude() or "claude", "auth", "login"]): self.signin = False; self.note("When you have signed in, ask again.")
-            else: self.note("Open a terminal, run: claude auth login")
+        elif op == "agent" and k.get("agent") in agents.AGENTS: self.pick(k["agent"])
+        elif op == "signin" and self.need and not self.busy: self.put_right()
 
-    def start(self):
-        if self.p and self.p.poll() is None: return
-        conf = {"mcpServers": {"show-me": {"type": "stdio", "command": desk.PYTHON, "args": [os.path.join(HERE, "server.py")],
-                                         "env": {"SHOW_ME_NOW": self.now, "SHOW_ME_APP": self.app, "SHOW_ME_CHAT_PID": str(os.getpid())}}}}
-        cmd = [claude(), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-               "--model", server.prefs().get("chat_model", "claude-sonnet-5-6"), "--setting-sources", "", "--strict-mcp-config", "--mcp-config", json.dumps(conf),
-               "--tools", "WebSearch", "--allowedTools", "mcp__show-me,WebSearch", "--system-prompt", HOW + handover.rules(self.app, server.installed(), server.shared())]
-        if self.kept.get("session"): cmd += ["--resume", self.kept["session"]]
-        self.p = subprocess.Popen(cmd, cwd=CHATS, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf8", errors="replace", **desk.APART)
-        threading.Thread(target=self.listen, args=(self.p,), daemon=True).start()
+    def pick(self, key):
+        """Another agent answers from now on, in every chat. One that is in the middle of an answer finishes it."""
+        server.set_pref("agent", key)
+        for t in Talk.all:
+            if not t.busy: t.need = t.status = ""
+        self.everywhere()
 
-    def listen(self, p):
-        tell = self.ui.later
-        for line in p.stdout:
-            try: tell(self.hear, p, json.loads(line))
-            except ValueError: continue
-        err = p.stderr.read()[-600:]; p.wait(); tell(self.ended, p, err)
+    def put_right(self):
+        k = self.kind
+        if self.need == "get": webbrowser.open(k.link); return self.note(f"When {k.name} is installed, ask again.")
+        if self.need == "signin":
+            if not k(self).sign_in(): return self.note(f"Open a terminal, run: {k.by_hand}")
+            self.need = ""; return self.note("When you have signed in, ask again.")
+        need, self.need = self.need, ""; self.note("Setting it up…")
+        def then(text):
+            self.need = "" if text.startswith("Ready") else need; self.note(text)
+        k(self).set_up(need, then)
 
-    def write(self, m): self.p.stdin.write(json.dumps(m) + "\n"); self.p.stdin.flush()
+    def rules(self):
+        """All that the agent is told about its work here."""
+        if self.app == handover.START: return handover.start_rules(server.installed(), server.shared())
+        return HOW + handover.rules(self.app, server.installed(), server.shared())
 
     def point(self, text):
         """They draw a box around a part of the app and ask about that."""
@@ -137,13 +142,17 @@ class Talk:
 
     def ask(self, text, came=False, pictures=(), about=""):
         """Send what they typed; or, when they came here from another app, the note from its chat."""
+        k = self.kind; before = ""
+        if self.kept.get("by", "claude") != k.key:  # another agent than last time: it knows nothing of what was said
+            said = [f"{'Person' if a == 'me' else 'Assistant'}: {w}" if a != "plan" else f"Steps shown: {w.get('title', '')}: {'; '.join(w.get('items', []))}" for a, w in self.log[-12:]]
+            before = "[Earlier in this chat, answered by another assistant:\n" + "\n".join(said)[-5000:] + "]" if said else ""; self.kept["by"] = k.key; self.session = None; self.close()
         if not came: self.keep("me", ("▣ " if pictures else "") + text)
-        self.busy = True; self.partial = ""; self.signin = False; self.stopping = False; self.on = []; self.stamp = 0; self.used = time.time(); self.note("Thinking…")
-        w = server.screen.find(self.app); where = f"[{self.app}: {w[3]}]" if w else f"[{self.app} is not open]"
-        self.missing = not claude()
-        if self.missing: self.signin = True; return self.finish("This uses your own Claude subscription through Claude Code, which is not on this computer yet. Install it from Anthropic's page, then ask again.")
-        try: self.start(); self.write({"type": "user", "message": {"role": "user", "content": [*({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(b).decode()}} for b in pictures), {"type": "text", "text": "\n".join(x for x in (f"[{server.prefs()['mode'].capitalize()} mode]", where, self.person() if server.prefs()["mode"] != "slop" else "", about, text) if x)}]}}); self.ui.every(150, self.watch)
-        except OSError as e: self.busy = False; self.note(f"Claude could not be started: {e}")
+        self.busy = True; self.partial = ""; self.need = ""; self.stopping = False; self.on = []; self.stamp = 0; self.used = time.time(); self.note("Thinking…")
+        w = server.screen.find(self.app); where = "" if self.app == handover.START else f"[{self.app}: {w[3]}]" if w else f"[{self.app} is not open]"
+        if not k.where(): self.need = "get"; return self.finish(k.missing)
+        if not self.agent or not self.agent.running or type(self.agent) is not k: self.agent and self.agent.close(); self.agent = k(self)
+        try: self.agent.ask("\n".join(x for x in (f"[{server.prefs()['mode'].capitalize()} mode]", where, self.person() if server.prefs()["mode"] != "slop" and self.app != handover.START else "", before, about, text) if x), pictures); self.ui.every(150, self.watch)
+        except OSError as e: self.busy = False; self.note(f"{k.name} could not be started: {e}")
 
     def person(self):
         server.catch_up(self.app); a = server.known.about(self.app); old = [p["title"] for p in server.kept() if p["app"] == self.app][-15:]; old = f"\n[Steps kept from before: {'; '.join(old)}]" if old else ""
@@ -154,10 +163,9 @@ class Talk:
         if n and n["from"] == self.app: handover.clear(RUN)
 
     def stop(self):
-        self.n += 1; p = self.p; self.stopping = True
-        try: self.write({"type": "control_request", "request_id": f"stop-{self.n}", "request": {"subtype": "interrupt"}})
+        a = self.agent; self.stopping = True; self.note("Stopping…"); self.ui.every(5000, lambda: (self.busy and self.agent is a and self.close(), False)[1])
+        try: a.stop()
         except (OSError, AttributeError): pass
-        self.note("Stopping…"); self.ui.every(5000, lambda: (self.busy and self.p is p and self.close(), False)[1])
 
     def watch(self):
         """Follow the live example: mark the instructions it is on and tick what it has done."""
@@ -172,41 +180,29 @@ class Talk:
 
     def finish(self, note=""): self.busy = False; self.partial = ""; self.on = []; self.used = time.time(); self.note(note)
 
-    def hear(self, p, m):
-        if p is not self.p: return
-        k = m.get("type")
-        if k == "system" and m.get("subtype") == "init" and m.get("session_id") != self.kept.get("session"): self.kept["session"] = m["session_id"]; self.save()
-        elif k == "stream_event":
-            e = m["event"]; d = e.get("delta", {})
-            if e["type"] == "content_block_start": self.partial = ""
-            elif d.get("type") == "text_delta":
-                self.partial += d["text"]
-                if self.partial.strip(): self.note("")
-        elif k == "assistant" and not m.get("error") and "authenticate" not in str(m["message"]["content"])[:60]:
-            for c in m["message"]["content"]:
-                if c["type"] == "text" and c["text"].strip(): self.partial = ""; self.keep("claude", c["text"].strip())
-                elif c["type"] == "tool_use":
-                    name = c["name"].split("__")[-1]
-                    p = c["input"].get("plan") if name == "show" else None; old = self.plan()
-                    if p and (not old or old.get("title") != p.get("title") or old.get("items") != p.get("items")): self.keep("plan", dict(p))
-                    self.note(DOING.get(name, "Working…"))
-        elif k == "result":
-            t = str(m.get("result") or ""); bad = m.get("is_error") or "authenticate" in t[:60]
-            if bad and re.search(r"authenticat|log ?in|sign in", t, re.I): self.need_sign_in()
-            else: self.finish("Stopped." if self.stopping else (t[:300] or "That did not work. Ask again.") if bad else "")
-
-    def ended(self, p, err):
-        if p is not self.p: return
-        self.p = None
-        if not self.busy: return
-        if "No conversation found" in err: self.kept["session"] = None; self.save(); self.finish("The earlier conversation is gone, so this is a fresh start. Please ask again.")
-        elif re.search(r"authenticat|log ?in", err, re.I): self.need_sign_in()
-        else: self.finish("Stopped." if self.stopping or not err.strip() else "Claude stopped: " + err.strip()[-200:])
-
-    def need_sign_in(self): self.close(); self.signin = True; self.finish("Sign in to Claude once to use this. It opens a terminal and your browser.")
+    def event(self, a, kind, x=None):
+        """What an agent tells, as agents.py lists it."""
+        if a is not self.agent: return
+        if kind == "session":
+            if x != self.session or self.kept.get("by") != a.key: self.session = x; self.kept["by"] = a.key; self.save()
+        elif not self.busy: return
+        elif kind == "fresh": self.partial = ""
+        elif kind == "text":
+            self.partial += x
+            if self.partial.strip(): self.note("")
+        elif kind == "said" and x.strip(): self.partial = ""; self.keep("claude", x.strip())
+        elif kind == "tool":
+            name, given = x; p = given.get("plan") if name == "show" else None; old = self.plan()
+            if isinstance(p, dict) and (not old or old.get("title") != p.get("title") or old.get("items") != p.get("items")): self.keep("plan", dict(p))
+            self.note(DOING.get(name, "Working…"))
+        elif kind == "done":
+            if not a.running: self.agent = None
+            self.finish("Stopped." if self.stopping else x)
+        elif kind == "gone": self.close(); self.session = None; self.save(); self.finish("The earlier conversation is gone, so this is a fresh start. Please ask again.")
+        elif kind == "signin": self.close(); self.need = "signin"; self.finish(a.sign_text)
+        elif kind == "setup": self.need = x; self.finish(a.NEED[x][0])
 
     def close(self):
-        p, self.p = self.p, None
-        if p and p.poll() is None:
-            desk.end(p)
+        a, self.agent = self.agent, None
+        if a: a.close()
         if self.busy: self.finish("Stopped.")

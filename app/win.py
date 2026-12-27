@@ -60,7 +60,7 @@ class Screen:
             pid = pid_of(h)
             if pid not in self.names:
                 if len(self.names) > 400: self.names.clear()
-                self.names[pid] = os.path.basename(exe_of(pid)).lower().removesuffix(".exe")
+                self.names[pid] = os.path.basename(exe_of(pid)).lower().removesuffix(".exe").replace(" ", "-")
             if self.names[pid] != app: continue
             b = client(h); t = C.create_unicode_buffer(512); user.GetWindowTextW(h, t, 512)
             if (t.value or not best) and (not best or b[2] * b[3] > best[2][2] * best[2][3]): best = (h, pid, b, t.value)
@@ -130,8 +130,8 @@ def program(app):
         except OSError: pass
     pf = [os.environ.get(k) for k in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")] + [os.path.join(LOCAL, "Programs"), LOCAL]
     for base in dict.fromkeys(p for p in pf if p):
-        for where in ("Blender Foundation/*", "Steam/steamapps/common/Blender") if app == "blender" else (app, "ArtCraft", f"ArtCraft/{app}", f"ArtCraft/{app}/bin", f"{app}/bin", f"ArtCraft Launcher/apps/{app}"):
-            hit = glob.glob(os.path.join(glob.escape(base), *where.split("/"), app + ".exe"))
+        for where in ("Blender Foundation/*", "Steam/steamapps/common/Blender") if app == "blender" else (app, "ArtCraft", f"ArtCraft/{app}", f"ArtCraft/{app}/bin", f"{app}/bin", f"ArtCraft Launcher/apps/{app}", "ArtCraft Launcher"):
+            hit = glob.glob(os.path.join(glob.escape(base), *where.split("/"), app.replace("-", "[- ]") + ".exe"))
             if hit: return max(hit, key=version)
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try: k = winreg.OpenKey(root, r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
@@ -139,9 +139,9 @@ def program(app):
         for i in range(winreg.QueryInfoKey(k)[0]):
             try:
                 with winreg.OpenKey(k, winreg.EnumKey(k, i)) as s:
-                    if app not in winreg.QueryValueEx(s, "DisplayName")[0].lower().replace(" ", ""): continue
+                    if app.replace("-", "") not in winreg.QueryValueEx(s, "DisplayName")[0].lower().replace(" ", ""): continue
                     d = winreg.QueryValueEx(s, "InstallLocation")[0].strip('"')
-                    for p in (os.path.join(d, app + ".exe"), os.path.join(d, "bin", app + ".exe")):
+                    for p in (os.path.join(d, n + ".exe") for n in (app, "bin/" + app, app.replace("-", " "))):
                         if d and os.path.isfile(p): return p
             except OSError: pass
     return shutil.which(app)

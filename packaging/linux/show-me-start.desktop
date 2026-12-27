@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Where do I start?
+Comment=Say what you want to make: opens the ArtCraft launcher with a chat that finds the right app
+Exec=/usr/bin/python3 /usr/lib/show-me/chat.py --start
+Icon=show-me
+Categories=Graphics;Education;
+Keywords=Show Me;ArtCraft;launcher;help;begin;

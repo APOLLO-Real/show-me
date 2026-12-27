@@ -1,17 +1,20 @@
 // The Claude panel in EffectCraft. It only shows and collects: scripts may not reach files or the
 // network here, so show-me's chat.py writes to `in` and reads `out` over the control connection.
 (function (thisObj) {
-  var w = thisObj instanceof Panel ? thisObj : new Window("palette", "Claude", undefined, { resizeable: true });
+  var w = thisObj instanceof Panel ? thisObj : new Window("palette", "Show Me", undefined, { resizeable: true });
   w.orientation = "column"; w.alignChildren = ["fill", "top"]; w.spacing = 6; w.margins = 10;
   var top = w.add("group", undefined, { name: "top" }); top.alignChildren = ["left", "center"];
   var fresh = top.add("button", undefined, "New"), voice = top.add("button", undefined, "Voice on");
   var modes = w.add("group", undefined, { name: "modes" }); modes.alignChildren = ["left", "center"];
   var human = modes.add("radiobutton", undefined, "Human mode", { name: "human" }), slop = modes.add("radiobutton", undefined, "Slop mode", { name: "slop" }); human.value = true;
-  human.helpTip = "Claude shows you how. You make it and tune it."; slop.helpTip = "Claude makes it for you.";
+  human.helpTip = "You are shown how. You make it and tune it."; slop.helpTip = "It is made for you.";
   human.onClick = function () { send({ op: "mode", mode: "human" }); }; slop.onClick = function () { send({ op: "mode", mode: "slop" }); };
+  var who = w.add("group", undefined, { name: "agents" }), agents = {}, names = { claude: "Claude", codex: "Codex", openclaw: "OpenClaw" }; who.alignChildren = ["left", "center"]; who.spacing = 6;
+  for (var a in names) (function (a) { agents[a] = who.add("radiobutton", undefined, names[a], { name: a }); agents[a].onClick = function () { send({ op: "agent", agent: a }); }; })(a);
+  agents.claude.value = true;
   var q = w.add("edittext", undefined, "", { multiline: true, name: "q" }); q.preferredSize = [224, 54];
   var ask = w.add("button", undefined, "Ask", { name: "ask" });
-  var mark = w.add("button", undefined, "Highlight a part...", { name: "mark" }); mark.helpTip = "Drag a box around anything here. Claude explains what it is, what it does and how to make it. Type a question first if you have one.";
+  var mark = w.add("button", undefined, "Highlight a part...", { name: "mark" }); mark.helpTip = "Drag a box around anything here to be told what it is, what it does and how to make it. Type a question first if you have one.";
   var title = w.add("statictext", undefined, "", { multiline: true, name: "title" }), items = [], n = 0, busy = false, state = {};
   title.preferredSize = [224, 0];
   var list = w.add("group", undefined, { name: "list" }); list.orientation = "column"; list.alignChildren = ["fill", "top"]; list.spacing = 4; list.margins = 0;
@@ -20,8 +23,8 @@
     r.orientation = "row"; r.alignChildren = ["left", "top"]; r.spacing = 2; r.margins = 0; r.visible = c.visible = l.visible = false; c.preferredSize = [18, 0]; l.preferredSize = [204, 0];
     c.onClick = function () { send({ op: "tick", i: i }); }; items.push({ row: r, box: c, text: l });
   })(i);
-  var page = w.add("statictext", undefined, "Press the Ask Claude shortcut to connect.", { multiline: true, name: "page" }); page.preferredSize = [224, 40];
-  var signin = w.add("button", undefined, "Sign in to Claude", { name: "signin" }); signin.visible = false; signin.preferredSize = [224, 0];
+  var page = w.add("statictext", undefined, "Press Ctrl+Alt+C to connect.", { multiline: true, name: "page" }); page.preferredSize = [224, 40];
+  var signin = w.add("button", undefined, "Sign in", { name: "signin" }); signin.visible = false; signin.preferredSize = [224, 0];
   var inn = w.add("edittext", undefined, "", { name: "in" }), out = w.add("edittext", undefined, "", { name: "out" });
   inn.visible = out.visible = false; inn.preferredSize = out.preferredSize = [224, 0];
   function wrap(t, fit) {  // text here does not break by itself
@@ -41,7 +44,7 @@
       var t = s.items[i], c = items[i], say = t ? wrap(t.t, 34) : [], h = t ? 4 + 15 * say.length : 0; c.row.visible = c.box.visible = c.text.visible = !!t; c.box.preferredSize = [18, t ? 18 : 0]; c.text.preferredSize = [204, h];
       if (t) { c.text.text = say.join("\n"); c.box.value = t.v; }
     }
-    human.value = s.mode !== "slop"; slop.value = s.mode === "slop"; busy = s.busy; ask.text = busy ? "Stop" : "Ask"; mark.enabled = !busy; voice.text = s.voice ? "Voice on" : "Voice off";
+    for (var a in agents) agents[a].value = a === s.agent; human.value = s.mode !== "slop"; slop.value = s.mode === "slop"; busy = s.busy; ask.text = busy ? "Stop" : "Ask"; mark.enabled = !busy; voice.text = s.voice ? "Voice on" : "Voice off";
     signin.visible = !!s.signin; if (s.signin) signin.text = s.signin; signin.preferredSize = [224, s.signin ? 25 : 0]; w.layout.layout(true);
   };
   if (w instanceof Window) { w.center(); w.show(); } else w.layout.layout(true);

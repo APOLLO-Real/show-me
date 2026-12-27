@@ -1,15 +1,17 @@
 #!/usr/bin/python3
-"""Ask Claude how to do something, from inside the app you are in.
+"""Ask how to do something, from inside the app you are in. Claude, Codex or OpenClaw answers (agents.py).
 
 One process keeps the conversations (talk.py) and feeds the panels: a sidebar tab in Blender
 (blender_addon.py), a docked panel in EffectCraft (Claude.jsx, filled in over the app's own control
 connection), and for the other apps a strip that stands beside the window, never on top of it.
-Started by the shortcut; --serve starts it without showing anything, --setup prepares Blender.
+Beside the ArtCraft launcher, or when no app is open, the chat helps to choose an app.
+Started by the shortcut; --start opens the launcher with it, --serve starts it without showing anything, --setup prepares Blender.
 """
-import hmac, json, os, secrets, socket, sys, textwrap, threading, time
+import hmac, json, os, secrets, socket, subprocess, sys, textwrap, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import handover, server
 from server import desk
+from handover import START
 from talk import NAMES, RUN, Talk
 if os.name == "nt": import winview as ui
 else: import linview as ui
@@ -103,7 +105,7 @@ class EffectPanel(threading.Thread):
             if not lines: put(s["hello"])
             if s["status"]: lines += ["", ""]; lines.pop(); put(s["status"])
             items = [{"t": ("▸ " if i in s["on"] else "") + x, "v": i in plan.get("ticks", [])} for i, x in enumerate(plan["items"], 1)] if plan else []
-            self.call("script_ui", action="set", window=w, widget="in", value=json.dumps({"text": "\n".join(lines[-26:]), "title": plan["title"] if plan else "", "items": items, "busy": s["busy"], "voice": s["voice"], "mode": s["mode"], "signin": s["signin"]}, ensure_ascii=False))
+            self.call("script_ui", action="set", window=w, widget="in", value=json.dumps({"text": "\n".join(lines[-26:]), "title": plan["title"] if plan else "", "items": items, "busy": s["busy"], "voice": s["voice"], "mode": s["mode"], "agent": s["agent"], "signin": s["signin"]}, ensure_ascii=False))
 
 # ---------------------------------------------------------------- Blender and the shortcut ask here
 class Door(threading.Thread):
@@ -128,6 +130,7 @@ class Door(threading.Thread):
                     try:
                         if op == "quit": ui.later(ui.quit)
                         elif op == "shortcut": self.main.shortcut(m.get("app"))
+                        elif op == "start": self.main.start()
                         elif op != "serve":
                             self.seen = time.time(); t = self.main.talk("blender"); rev = m.pop("rev", None)
                             if op != "state": t.do(op, **m)
@@ -163,7 +166,18 @@ class Main:
                 if len(tried) > 8: self.dock.beside("blender"); return False
             return ui.every(400, there)
         if app == "effectcraft" and self.panel.open(): return
-        self.dock.beside(app or "effectcraft")
+        self.dock.beside(app or START)
+
+    def start(self):
+        """The launcher with the chat beside it. Without a launcher the chat stands alone."""
+        self.left = time.time(); path = None if server.screen.find(START) else desk.program(START); end = time.time() + 20
+        if path: subprocess.Popen([path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **desk.APART)
+        def there():
+            w = server.screen.find(START)
+            if path and not w and time.time() < end: return
+            if w: server.screen.front(w[0])
+            self.dock.beside(START); return False
+        ui.every(300, there)
 
     def meet(self):
         """One chat sent the person to another app: wait until its window is in front, then let the chat there carry on."""
@@ -189,8 +203,8 @@ class Main:
         """Leave memory when nobody is using it; conversations are kept."""
         server.known.tidy()
         for t in self.talks.values():
-            if t.p and not t.busy and time.time() - t.used > IDLE: t.close()
-        if self.dock.on or any(t.p or t.busy for t in self.talks.values()) or self.panel.want.is_set() or time.time() - self.door.seen < 5: self.left = time.time()
+            if t.agent and not t.busy and time.time() - t.used > IDLE: t.close()
+        if self.dock.on or any(t.agent or t.busy for t in self.talks.values()) or self.panel.want.is_set() or time.time() - self.door.seen < 5: self.left = time.time()
         elif time.time() - self.left > IDLE: ui.quit()
 
     def end(self):
@@ -200,8 +214,9 @@ class Main:
         except OSError: pass
 
 def front():
-    """The app in front, or else the topmost one that is open."""
-    s = server.screen; pid = s.active_pid(); found = []; order = s.order()
+    """The app in front, or else the topmost one that is open. The launcher only when it is in front itself, or nothing else is open."""
+    s = server.screen; pid = s.active_pid(); found = []; order = s.order(); w = s.find(START)
+    if w and w[1] == pid: return START
     for a in server.APPS:
         w = s.find(a)
         if w and w[1] == pid: return a
@@ -215,12 +230,13 @@ def main():
     setup_apps.prepare(); first = setup_apps.shortcut()
     if "--setup" in sys.argv: return
     if "--welcome" in sys.argv or first: return ui.message("Show Me is ready", setup_apps.WELCOME)
-    op = "serve" if "--serve" in sys.argv else "shortcut"
+    op = "serve" if "--serve" in sys.argv else "start" if "--start" in sys.argv else "shortcut"
     app = front() if op == "shortcut" else None  # asked before anything of ours can take the front
     if os.name == "nt": desk.let_others_raise()
     if knock(op, app=app): return
     m = Main()
     if op == "shortcut": ui.later(m.shortcut, app)
+    if op == "start": ui.later(m.start)
     try: ui.run()
     finally: m.end()
 

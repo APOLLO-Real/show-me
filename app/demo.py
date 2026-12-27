@@ -52,6 +52,7 @@ def only_reads(code):
 
 # A summary of what a demo could touch in Blender, to tell whether anything changed.
 STATE = r'''
+import hashlib
 def plain(v):
     if isinstance(v, (int, float, str, bool, type(None))): return round(v, 5) if isinstance(v, float) else v
     try: return [plain(x) for x in list(v)[:32]]

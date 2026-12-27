@@ -86,7 +86,7 @@ def save(folder, title=None, svg=None, name=None, shrink=None):
         try: shrink(t, path)
         finally: os.remove(t)
     with open(os.path.join(folder, "Credits.txt"), "a", encoding="utf8") as f:
-        f.write(f"{os.path.basename(path)}: " + (f"\"{e['title']}\" by {e['by'] or 'unknown'}, {e['licence']}, {e['page']}" if e else "drawn by Claude for you") + "\n")
+        f.write(f"{os.path.basename(path)}: " + (f"\"{e['title']}\" by {e['by'] or 'unknown'}, {e['licence']}, {e['page']}" if e else f"drawn by {os.environ.get('SHOW_ME_AGENT') or 'Claude'} for you") + "\n")
     return path
 
 # ---- each in its own document, so the person's work stays as it is

@@ -11,7 +11,7 @@ from gi.repository import Gdk, GdkPixbuf, GdkX11, GLib, Gtk, Pango, PangoCairo
 
 LIME, INK, PAPER = (0.80, 1.0, 0.20), (0.05, 0.06, 0.09), (0.96, 0.96, 0.94)
 CARD = 360
-TEST = bool(os.environ.get("SHOW_ME_TEST"))
+TEST = bool(os.environ.get("SHOW_ME_TEST")); WHO = os.environ.get("SHOW_ME_AGENT") or "Claude"
 
 def say(**k):
     print(json.dumps(k), flush=True)
@@ -163,9 +163,9 @@ class Layer(Gtk.Window):
         c.move_to(0, 0); c.line_to(0, 19); c.line_to(4.6, 14.9); c.line_to(7.7, 21.6); c.line_to(10.9, 20.1)
         c.line_to(7.9, 13.6); c.line_to(13.8, 13.2); c.close_path(); c.set_line_join(cairo.LineJoin.ROUND)
         c.set_line_width(4); c.set_source_rgba(*INK, 0.9); c.stroke_preserve(); c.set_source_rgb(*LIME); c.fill(); c.restore()
-        w, h = text(c, "Claude", 0, 0, 12, bold=True, paint=False)
+        w, h = text(c, WHO, 0, 0, 12, bold=True, paint=False)
         rounded(c, x + 14, y + 27, w + 14, h + 6, 6); c.set_source_rgba(*INK, 0.92); c.fill()
-        text(c, "Claude", x + 21, y + 30, 12, bold=True, color=LIME)
+        text(c, WHO, x + 21, y + 30, 12, bold=True, color=LIME)
 
     def draw_card(self, c, x, y, paint):
         s, term, pad = self.s, self.s.get("term") or {}, 16; top = pad; blocks = []

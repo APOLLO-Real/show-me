@@ -8,7 +8,7 @@ import win, winui
 from win import user
 
 LIME, INK, PAPER = (204, 255, 51), (13, 15, 23), (245, 245, 240)
-TEST = bool(os.environ.get("SHOW_ME_TEST"))
+TEST = bool(os.environ.get("SHOW_ME_TEST")); WHO = os.environ.get("SHOW_ME_AGENT") or "Claude"
 def say(**k): print(json.dumps(k), flush=True)
 def ease(t): return 0 if t <= 0 else 1 if t >= 1 else t * t * t * (t * (6 * t - 15) + 10)
 def scale(hwnd):
@@ -53,7 +53,7 @@ def pointer(k, press=0.0, ring=None):
     if ring is not None and ring < 1: r = (6 + 30 * ease(ring)) * s; d.ellipse((o - r, o - r, o + r, o + r), outline=(*LIME, round(255 * (1 - ring))), width=max(1, round((4 * (1 - ring) + 0.5) * s)))
     q = [(o + x * 1.25 * s * (1 - press), o + y * 1.25 * s * (1 - press)) for x, y in ARROW]
     d.line([*q, q[0], q[1]], (*INK, 230), round(5 * s), "curve"); d.polygon(q, (*LIME, 255))
-    f = font(12 * s, True); w = f.getlength("Claude"); d.rounded_rectangle((o + 14 * s, o + 27 * s, o + 28 * s + w, o + 48 * s), 6 * s, (*INK, 235)); d.text((o + 21 * s, o + 37.5 * s), "Claude", (*LIME, 255), f, "lm")
+    f = font(12 * s, True); w = f.getlength(WHO); d.rounded_rectangle((o + 14 * s, o + 27 * s, o + 28 * s + w, o + 48 * s), 6 * s, (*INK, 235)); d.text((o + 21 * s, o + 37.5 * s), WHO, (*LIME, 255), f, "lm")
     return m.resize((round(150 * k), round(96 * k)), Image.LANCZOS)
 
 def card(s, k):
